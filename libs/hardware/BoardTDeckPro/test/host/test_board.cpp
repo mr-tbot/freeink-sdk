@@ -43,9 +43,12 @@ uint8_t tap(int row, int col) {
   return hook();
 }
 
+// Lets every pending tap pulse be taken and dropped.
 void flushPulses() {
-  fakeNow += 100;
-  hook();
+  for (int i = 0; i < 3; i++) {
+    fakeNow += 100;
+    hook();
+  }
 }
 
 void testDecode() {
@@ -85,6 +88,13 @@ void testBootV10() {
   for (int pin : {34, 48, 3, 4}) assert(gpioMode[pin] == OUTPUT && gpioLevel[pin] == HIGH && !gpioHeld[pin]);
   for (int pin : {41, 39, 38, 2, 42}) assert(gpioMode[pin] == OUTPUT && gpioLevel[pin] == LOW && !gpioHeld[pin]);
   assert(gpioMode[46] == OUTPUT && gpioLevel[46] == HIGH);  // LoRa rail on while awake
+  // Boot order on the shared SPI bus, before the app mounts the card: the panel
+  // and card chip selects go HIGH before anything else (I2C included); the
+  // radio's CS and RST go HIGH only after its rail is on.
+  assert(firstHighAt[34] != 0 && firstHighAt[48] != 0 && firstHighAt[34] < Wire.begunAt &&
+         firstHighAt[48] < Wire.begunAt);
+  assert(firstHighAt[46] < firstHighAt[3] && firstHighAt[46] < firstHighAt[4]);
+  assert(!keyboardLight());
   assert(gpioMode[40] == -1 && gpioMode[45] == -1);         // PWRKEY untouched; touch reset is InputManager's
   assert(BoardConfig::ACTIVE.touch.controller == BoardConfig::TouchController::Cst328);
   assert(&begin() == &r);  // once
@@ -95,12 +105,15 @@ void testMismatch(Revision expected, const char* name) {
   assert(!r.matches && r.detected == expected);
   for (int pin : RAILS) assert(gpioMode[pin] == -1);  // no revision-specific pin driven
   assert(gpioMode[45] == -1 && gpioMode[16] == -1 && gpioMode[9] == -1);
-  for (int pin : {34, 48, 3, 4}) assert(gpioMode[pin] == OUTPUT && gpioLevel[pin] == HIGH);  // shared bus parked
+  for (int pin : {34, 48}) assert(gpioMode[pin] == OUTPUT && gpioLevel[pin] == HIGH);  // panel and card deselected
+  // The radio's rail is unknown on another revision: nothing driven into it.
+  for (int pin : {3, 4}) assert(gpioMode[pin] == -1 && firstHighAt[pin] == 0);
   assert(BoardConfig::ACTIVE.touch.controller == BoardConfig::TouchController::None);
   const std::string text = revisionMismatchText();
   assert(text == std::string("This build is for T-Deck Pro V1.0; this unit looks like ") + name);
   prepareForSleep();  // keyboard only: still no revision pin
   for (int pin : RAILS) assert(gpioMode[pin] == -1 && !gpioHeld[pin]);
+  for (int pin : {3, 4}) assert(gpioMode[pin] == -1 && !gpioHeld[pin]);
 }
 
 void testKeyboardInit() {
@@ -122,10 +135,28 @@ void testNavigation() {
     flushPulses();
     assert(tap(k.row, k.col) == k.bit);  // a tap inside one poll still reports
     fakeNow += 20;
-    assert(hook() == k.bit);  // ...for MIN_PULSE_MS
+    assert(hook() == k.bit);  // ...until InputManager's debounce has seen it twice
     fakeNow += 30;
     assert(hook() == 0);
   }
+  // Updates far apart (a slow loop): the tap is still there on the next one.
+  flushPulses();
+  assert(tap(0, 1) == UP);
+  fakeNow += 400;
+  assert(hook() == UP);
+  fakeNow += 400;
+  assert(hook() == 0);
+  // Updates close together: held past the debounce, however many calls that takes.
+  flushPulses();
+  assert(tap(1, 9) == BACK);
+  for (int i = 0; i < 10; i++) {
+    fakeNow += 1;
+    assert(hook() == BACK);
+  }
+  fakeNow += 1;
+  assert(hook() == BACK);  // 11 ms after the first report: taken
+  fakeNow += 1;
+  assert(hook() == 0);
   // Held: reported until the release, then the pulse runs out.
   flushPulses();
   Wire.key(1, 1, true);
@@ -234,12 +265,34 @@ void testTextEntry() {
   while (popKey(none)) n++;
   assert(n == 15);
 
-  // Back to navigation: queue and held keys cleared.
+  // The keyboard light: a typed key turns it on for 5 s; a key in
+  // navigation mode does not.
+  typeKey(0, 0);
+  assert(popKey(none) && keyboardLight() && gpioLevel[42] == HIGH);
+  fakeNow += 4000;
+  hook();
+  assert(keyboardLight());
+  typeKey(0, 1);  // another key: 5 s again
+  assert(popKey(none));
+  fakeNow += 4000;
+  hook();
+  assert(keyboardLight());
+  fakeNow += 1100;
+  hook();
+  assert(!keyboardLight() && gpioLevel[42] == LOW);
+  typeKey(0, 0);
+  assert(popKey(none) && keyboardLight());
+
+  // Back to navigation: queue and held keys cleared, light off.
   Wire.key(0, 0, true);
   hook();
   setTextEntry(false);
   assert(!popKey(none) && hook() == 0);
+  assert(!keyboardLight() && gpioLevel[42] == LOW);
   Wire.key(0, 0, false);
+  flushPulses();
+  typeKey(1, 1);  // navigation: no light
+  assert(!keyboardLight() && gpioLevel[42] == LOW);
   flushPulses();
 }
 
@@ -248,9 +301,14 @@ void testSleep() {
   assert(gpioLevel[15] == LOW);
   prepareForSleep();
   assert(Wire.fifo.empty() && gpioLevel[15] == HIGH);  // INT released, so it can wake the board
-  for (int pin : {41, 46, 39, 38, 2, 42, 3, 4}) assert(gpioHeld[pin] && gpioLevel[pin] == LOW);
+  for (int pin : {41, 46, 39, 38, 42}) assert(gpioHeld[pin] && gpioLevel[pin] == LOW);
   assert(gpioHeld[34] && gpioLevel[34] == HIGH);
   assert(!gpioHeld[45] && !gpioHeld[40]);
+  // No RTC pad (GPIO0-21) is left held: those holds outlast the wake into
+  // whatever firmware Launcher boots. Motor, LoRa CS and RST are undriven.
+  for (int pin = 0; pin <= 21; pin++) assert(!gpioHeld[pin]);
+  for (int pin : {2, 3, 4}) assert(gpioMode[pin] == INPUT);
+  assert(!keyboardLight());
   static_assert(WAKE_PIN_MASK == ((1ULL << 0) | (1ULL << 15)));
 }
 }  // namespace

@@ -37,10 +37,15 @@ constexpr uint8_t FIFO_DEPTH = 10;
 constexpr uint8_t ROWS = 4, COLS = 10;
 // INT is the trigger; this also reads when INT never asserts (not verified on a device).
 constexpr unsigned long SAFETY_POLL_MS = 50;
-// A key pressed and released between two polls still reports its button this
-// long, past InputManager's debounce.
-constexpr unsigned long MIN_PULSE_MS = 40;
+// A key pressed and released between two polls still reports its button until
+// InputManager has taken it: it must see the same state on two updates more
+// than its DEBOUNCE_DELAY (5 ms) apart, however far apart its updates are.
+// Twice that here, so a millisecond tick between its clock read and ours cannot
+// drop the pulse one update early.
+constexpr unsigned long PULSE_DEBOUNCE_MS = 10;
 constexpr uint8_t QUEUE_LEN = 16;
+// The keyboard light stays on this long after a key typed into a text field.
+constexpr unsigned long KEYBOARD_LIGHT_MS = 5000;
 
 // Key codes in the maps besides printable ASCII.
 constexpr uint8_t K_NONE = 0x00;
@@ -87,8 +92,11 @@ bool g_keyboard = false;
 bool g_text = false;
 uint64_t g_down = 0;  // pressed keys, bit row * COLS + col
 unsigned long g_lastPoll = 0;
-unsigned long g_navPressedAt[8] = {};
-uint8_t g_navPulse = 0;  // buttons pressed recently, kept for MIN_PULSE_MS
+unsigned long g_pulseFirstReported[8] = {};  // when the hook first returned the pulse
+uint8_t g_navPulse = 0;      // buttons tapped and not yet taken by InputManager
+uint8_t g_pulseReported = 0;  // pulses the hook has returned at least once
+uint8_t g_pulseTaken = 0;     // pulses returned again past the debounce: InputManager has them
+unsigned long g_lightOffAt = 0;  // keyboard light: on until then (0 = off)
 bool g_shift = false, g_alt = false, g_sym = false, g_caps = false;
 freeink::KeyEvent g_queue[QUEUE_LEN];
 uint8_t g_head = 0, g_tail = 0;
@@ -128,6 +136,19 @@ void holdPin(int8_t pin, uint8_t level) {
   gpio_hold_en(g);
 }
 
+// Undriven, with no hold left on it.
+void releasePin(int8_t pin) {
+  if (pin < 0) return;
+  gpio_hold_dis(static_cast<gpio_num_t>(pin));
+  pinMode(pin, INPUT);
+}
+
+void setLight(bool on) {
+  if (!g_probe.matches) return;  // GPIO42 is this revision's keyboard light only
+  digitalWrite(pins::KEYBOARD_LED, on ? HIGH : LOW);
+  if (!on) g_lightOffAt = 0;
+}
+
 void push(const freeink::KeyEvent& event) {
   const uint8_t next = static_cast<uint8_t>((g_head + 1) % QUEUE_LEN);
   if (next == g_tail) return;  // full: drop the newest
@@ -163,11 +184,17 @@ void handleEvent(uint8_t event, unsigned long now) {
   if (!key.press) return;
   if (!g_text) {
     if (const uint8_t nav = NAVMAP[key.row][key.col]) {
-      g_navPulse |= static_cast<uint8_t>(1U << (nav - 1));
-      g_navPressedAt[nav - 1] = now;
+      const uint8_t bit = static_cast<uint8_t>(1U << (nav - 1));
+      g_navPulse |= bit;
+      g_pulseReported &= static_cast<uint8_t>(~bit);
+      g_pulseTaken &= static_cast<uint8_t>(~bit);
     }
     return;
   }
+  // A key typed into a text field lights the keys for a while.
+  setLight(true);
+  g_lightOffAt = now + KEYBOARD_LIGHT_MS;
+  if (g_lightOffAt == 0) g_lightOffAt = 1;
   const uint8_t layer = g_sym ? 2 : ((g_shift != g_caps) ? 1 : 0);
   const uint8_t code = KEYMAP[layer][key.row][key.col];
   if (code == K_NONE) return;
@@ -190,10 +217,26 @@ uint8_t navButtons(unsigned long now) {
     if (!(g_down >> bit & 1)) continue;
     if (const uint8_t nav = NAVMAP[bit / COLS][bit % COLS]) bits |= static_cast<uint8_t>(1U << (nav - 1));
   }
+  // A pulse is dropped only after the hook returned it on two calls more than the
+  // debounce apart (InputManager has then committed the press), then once more.
   for (uint8_t b = 0; b < 8; b++) {
-    if ((g_navPulse >> b & 1) && now - g_navPressedAt[b] >= MIN_PULSE_MS) g_navPulse &= static_cast<uint8_t>(~(1U << b));
+    const uint8_t bit = static_cast<uint8_t>(1U << b);
+    if (!(g_navPulse & bit)) continue;
+    if (g_pulseTaken & bit) {
+      g_navPulse &= static_cast<uint8_t>(~bit);
+      g_pulseReported &= static_cast<uint8_t>(~bit);
+      g_pulseTaken &= static_cast<uint8_t>(~bit);
+      continue;
+    }
+    if (!(g_pulseReported & bit)) {
+      g_pulseReported |= bit;
+      g_pulseFirstReported[b] = now;
+    } else if (now - g_pulseFirstReported[b] > PULSE_DEBOUNCE_MS) {
+      g_pulseTaken |= bit;
+    }
+    bits |= bit;
   }
-  return static_cast<uint8_t>(bits | g_navPulse);
+  return bits;
 }
 
 uint8_t buttonHook() {
@@ -252,15 +295,22 @@ const ProbeResult& begin() {
       BoardConfig::driveReleasingHold(pin, LOW);
     }
     BoardConfig::driveReleasingHold(p.loraEnable, loraRail ? HIGH : LOW);
+    // LoRa CS and RST, only once the rail is in a known state: HIGH (deselected,
+    // out of reset) into a powered radio, as the vendor parks them; with the rail
+    // off, released (input), so nothing drives an unpowered chip.
+    if (loraRail) {
+      BoardConfig::driveReleasingHold(pins::LORA_CS, HIGH);
+      BoardConfig::driveReleasingHold(pins::LORA_RST, HIGH);
+    } else {
+      releasePin(pins::LORA_CS);
+      releasePin(pins::LORA_RST);
+    }
   } else {
-    // The touch reset pin is another revision's backlight or rail.
+    // The touch reset pin is another revision's backlight or rail. The radio's
+    // rail is not this build's to know (V1.1 leaves it off, the Max's expander
+    // floats it on), so LoRa CS and RST stay as they came out of reset.
     BoardConfig::ACTIVE.touch = BoardConfig::NO_TOUCH;
   }
-  // LoRa CS and RST are the same pins on every revision. HIGH as the vendor
-  // parks them, unless this build turned the radio's rail off.
-  const uint8_t loraLevel = (loraRail || !g_probe.matches) ? HIGH : LOW;
-  BoardConfig::driveReleasingHold(pins::LORA_CS, loraLevel);
-  BoardConfig::driveReleasingHold(pins::LORA_RST, loraLevel);
   return g_probe;
 }
 
@@ -293,7 +343,7 @@ bool beginKeyboard() {
   if (!g_keyboard) return false;
   drainKeyboard();
   g_down = 0;
-  g_navPulse = 0;
+  g_navPulse = g_pulseReported = g_pulseTaken = 0;
   g_shift = g_alt = g_sym = false;
   InputManager::setButtonHook(buttonHook);
   return true;
@@ -302,8 +352,9 @@ bool beginKeyboard() {
 void setTextEntry(bool on) {
   g_text = on;
   g_down = 0;
-  g_navPulse = 0;
+  g_navPulse = g_pulseReported = g_pulseTaken = 0;
   g_head = g_tail = 0;
+  setLight(false);  // only a key typed into the field turns it on
 }
 
 bool textEntry() { return g_text; }
@@ -315,9 +366,12 @@ bool popKey(freeink::KeyEvent& out) {
   return true;
 }
 
+bool keyboardLight() { return g_lightOffAt != 0; }
+
 void pollKeyboard() {
   if (!g_keyboard) return;
   const unsigned long now = millis();
+  if (g_lightOffAt != 0 && static_cast<long>(now - g_lightOffAt) >= 0) setLight(false);
   if (digitalRead(pins::KEYBOARD_INT) != LOW && now - g_lastPoll < SAFETY_POLL_MS) return;
   g_lastPoll = now;
   uint8_t count = 0;
@@ -335,12 +389,21 @@ void prepareForSleep() {
   // A pending event holds INT low, which would wake the board at once.
   if (g_keyboard) drainKeyboard();
   if (!g_probe.matches) return;
+  g_lightOffAt = 0;
   const RevisionPins& p = BUILD_PINS;
-  for (const int8_t pin : {p.modemEnable, p.loraEnable, p.gpsEnable, p.gyroEnable, p.motor, pins::KEYBOARD_LED,
-                           pins::LORA_CS, pins::LORA_RST}) {
+  // Held pins must all be digital pads (GPIO22 and up): on the S3 their hold
+  // lasts through deep sleep only and ends at the wake reset (ESP-IDF
+  // gpio_hold_en notes), so nothing stays latched for the next firmware when
+  // Launcher boots another app after the wake. An RTC pad (GPIO0-21) would keep
+  // its hold through the wake into that app.
+  for (const int8_t pin : {p.modemEnable, p.loraEnable, p.gpsEnable, p.gyroEnable, pins::KEYBOARD_LED}) {
     holdPin(pin, LOW);
   }
   holdPin(pins::EPD_CS, HIGH);
+  // The RTC pads are released instead: the motor driver's base has a 100 k
+  // pull-down (schematic Q4/R40), and LoRa CS and RST go undriven next to the
+  // radio's rail held off.
+  for (const int8_t pin : {p.motor, pins::LORA_CS, pins::LORA_RST}) releasePin(pin);
 }
 
 }  // namespace BoardTDeckPro

@@ -36,10 +36,14 @@ struct ProbeResult {
 //   * Starts Wire on SDA13/SCL14 at 100 kHz and enables freeink::I2cBusLock.
 //   * Probes 0x20 and 0x5A (and 0x23 for the log).
 //   * On a match: modem, GPS and gyro rails, motor and keyboard light off; LoRa
-//     rail as TDECK_PRO_LORA_RAIL_AWAKE says; LoRa CS and RST parked.
-//   * On a mismatch: drives no revision-specific pin, parks LoRa CS and RST
-//     HIGH (shared pins), and clears ACTIVE.touch so InputManager leaves the
-//     touch reset pin alone. The consumer then shows revisionMismatchText().
+//     rail as TDECK_PRO_LORA_RAIL_AWAKE says, then LoRa CS and RST HIGH into the
+//     powered radio (or released, undriven, with the rail off).
+//   * On a mismatch: drives no revision-specific pin and does not touch LoRa CS
+//     or RST (the radio's rail state is unknown there), and clears ACTIVE.touch
+//     so InputManager leaves the touch reset pin alone. The consumer then shows
+//     revisionMismatchText().
+// When it returns, the panel's and the card's chip selects are HIGH and, on a
+// match, the radio is deselected: the shared SPI bus is ready for the card.
 // Idempotent: a second call returns the first result.
 const ProbeResult& begin();
 const ProbeResult& probeResult();
@@ -57,6 +61,9 @@ bool beginKeyboard();
 // for popKey(). Switching clears held keys.
 void setTextEntry(bool on);
 bool textEntry();
+// The keyboard light (GPIO42): off at boot and in navigation mode; a key typed
+// in text mode turns it on for 5 s; setTextEntry() and sleep turn it off.
+bool keyboardLight();
 // Next queued key press in text mode. Printable keys carry `ch`; Enter,
 // Backspace, and Alt+Backspace (Escape) carry `special`. `keycode` is the
 // TCA8418 key number (1..40), `mods` bit 1 = Shift (or caps lock), bit 2 = Alt.
@@ -66,9 +73,12 @@ bool popKey(freeink::KeyEvent& out);
 void pollKeyboard();
 
 // Deep sleep: drains the keyboard so its INT line is released, then on a
-// matching board drives and holds the rails off (modem, LoRa, GPS, gyro, motor,
-// keyboard light), holds LoRa CS and RST LOW (their rail is off) and EPD CS
-// HIGH (the panel stays powered). SD CS is held by
+// matching board drives and holds the rails off (modem, LoRa, GPS, gyro,
+// keyboard light) and EPD CS HIGH (the panel stays powered). Every held pin is
+// a digital pad, whose hold ends at the wake reset, so a firmware Launcher
+// boots after the wake finds no pin latched. The motor (100 k base pull-down),
+// LoRa CS and LoRa RST are RTC pads, whose holds would outlast the wake: they
+// are released (undriven) instead. SD CS is held by
 // PowerManager::powerDownRailsForSleep() (profile holdCsInSleep). Touch sleep is
 // InputManager::prepareForDeepSleep()'s CST328 command, not this hook.
 void prepareForSleep();

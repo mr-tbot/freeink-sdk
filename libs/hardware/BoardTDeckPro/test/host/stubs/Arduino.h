@@ -14,11 +14,15 @@ inline int gpioLevel[49];
 inline int gpioMode[49];  // -1 = never configured
 inline bool gpioHeld[49];
 inline unsigned swallowedWrites = 0;  // writes a held pad ignored
+// Order of events: when each pin was first driven HIGH, and when I2C started.
+inline int eventSeq = 0;
+inline int firstHighAt[49];
 inline void resetGpio() {
   for (int i = 0; i < 49; i++) {
     gpioLevel[i] = HIGH;
     gpioMode[i] = -1;
     gpioHeld[i] = false;
+    firstHighAt[i] = 0;
   }
 }
 inline void pinMode(int p, int m) {
@@ -34,6 +38,7 @@ inline void digitalWrite(int p, int v) {
     return;
   }
   gpioLevel[p] = v;
+  if (v == HIGH && gpioMode[p] == OUTPUT && firstHighAt[p] == 0) firstHighAt[p] = ++eventSeq;
 }
 inline int digitalRead(int p) { return gpioLevel[p]; }
 inline unsigned long millis() { return fakeNow; }

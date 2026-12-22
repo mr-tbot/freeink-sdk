@@ -17,11 +17,13 @@ struct WireStub {
   uint8_t address = 0, pointer = 0, value = 0;
   std::vector<uint8_t> tx;
   bool haveValue = false;
+  int begunAt = 0;  // eventSeq when begin() ran
 
   bool begin(int d, int c, uint32_t f) {
     sda = d;
     scl = c;
     hz = f;
+    begunAt = ++eventSeq;
     return true;
   }
   void setTimeOut(int) {}
