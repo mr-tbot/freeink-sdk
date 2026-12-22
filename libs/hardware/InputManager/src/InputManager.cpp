@@ -29,6 +29,9 @@
 #if FREEINK_TOUCH_GT911 && FREEINK_GT911_INT_WAKE
 #include <Logging.h>
 #endif
+#if FREEINK_TOUCH_CST328
+#include <Logging.h>
+#endif
 #endif
 #if FREEINK_DEVICE_PAPERMONO
 #include <PaperMonoBoard.h>
@@ -65,6 +68,10 @@ int absInt(const int value) { return value < 0 ? -value : value; }
 #if FREEINK_TOUCH_CST816S
 volatile bool cstInterrupt = false;
 void IRAM_ATTR cstTouchInterrupt() { cstInterrupt = true; }
+#endif
+#if FREEINK_TOUCH_CST328
+volatile bool cst328Interrupt = false;
+void IRAM_ATTR cst328TouchInterrupt() { cst328Interrupt = true; }
 #endif
 
 #if FREEINK_DEVICE_ONEPAGE
@@ -335,6 +342,18 @@ bool InputManager::prepareForDeepSleep() {
       rtc_gpio_pullup_dis(g);
       rtc_gpio_pulldown_en(g);
     }
+    touchDataEnabled = false;
+    return ok;
+  }
+#endif
+#if FREEINK_TOUCH_CST328
+  if (const auto& t = BoardConfig::ACTIVE.touch;
+      t.controller == BoardConfig::TouchController::Cst328 && touchDataEnabled) {
+    // Vendor cst3xx_supend(): deep-sleep command D1 05. Waking it again takes a
+    // reset pulse, which beginCst328() sends after the chip reset.
+    if (t.irq >= 0) detachInterrupt(digitalPinToInterrupt(t.irq));
+    static const uint8_t deepSleep[] = {0xD1, 0x05};
+    const bool ok = cst328Write(deepSleep, sizeof(deepSleep));
     touchDataEnabled = false;
     return ok;
   }
@@ -1701,6 +1720,12 @@ void InputManager::beginTouch() {
     return;
   }
 #endif
+#if FREEINK_TOUCH_CST328
+  if (t.controller == BoardConfig::TouchController::Cst328) {
+    beginCst328();
+    return;
+  }
+#endif
 #if FREEINK_TOUCH_CHSC6X
   if (t.controller == BoardConfig::TouchController::Chsc6x) {
     // CHSC6x: I2C bus only. The IRQ is left unconfigured — it's a brief pulse on
@@ -1796,6 +1821,11 @@ uint8_t InputManager::serviceTouch() {
 #if FREEINK_TOUCH_TMA525C
     case BoardConfig::TouchController::Tma525c:
       reportsPending = pollTma525c(now);
+      break;
+#endif
+#if FREEINK_TOUCH_CST328
+    case BoardConfig::TouchController::Cst328:
+      pollCst328(now);
       break;
 #endif
 #if FREEINK_TOUCH_CHSC6X
@@ -1944,16 +1974,175 @@ bool InputManager::decodeChsc6xFrame(const uint8_t* data, const size_t len, Touc
 }
 #endif  // FREEINK_TOUCH_CHSC6X
 
+#if FREEINK_TOUCH_CST328
+// Hynitron CST328, after the vendor's hyn_cst3xx.c (T-Deck Pro factory
+// firmware). Registers are 16-bit, written high byte first; a read is the
+// register write, a repeated start, then the data.
+bool InputManager::cst328Write(const uint8_t* bytes, const uint8_t len) {
+  const freeink::I2cBusLock busLock;
+  Wire.beginTransmission(BoardConfig::ACTIVE.touch.i2cAddress);
+  Wire.write(bytes, len);
+  return Wire.endTransmission() == 0;
+}
+
+bool InputManager::cst328Read(const uint16_t reg, uint8_t* buf, const uint8_t len) {
+  const freeink::I2cBusLock busLock;
+  const uint8_t addr = BoardConfig::ACTIVE.touch.i2cAddress;
+  Wire.beginTransmission(addr);
+  Wire.write(static_cast<uint8_t>(reg >> 8));
+  Wire.write(static_cast<uint8_t>(reg & 0xFF));
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom(addr, len, static_cast<uint8_t>(true)) != len) {
+    while (Wire.available()) Wire.read();
+    return false;
+  }
+  for (uint8_t i = 0; i < len; i++) buf[i] = Wire.read();
+  return true;
+}
+
+void InputManager::beginCst328() {
+  touchDataEnabled = false;
+  auto& t = BoardConfig::ACTIVE.touch;
+  if (t.sda < 0 || t.scl < 0 || t.i2cAddress == 0) return;
+  {
+    const freeink::I2cBusLock busLock;
+    if (!Wire.begin(t.sda, t.scl, 100000)) return;
+    Wire.setTimeOut(10);
+  }
+  // Reset pulse (vendor: LOW 10 ms, then HIGH). It also wakes a controller the
+  // last sleep left in deep sleep. 100 ms settle, as Launcher uses on this board.
+  if (t.reset >= 0) {
+    gpio_hold_dis(static_cast<gpio_num_t>(t.reset));
+    pinMode(t.reset, OUTPUT);
+    digitalWrite(t.reset, LOW);
+    delay(10);
+    digitalWrite(t.reset, HIGH);
+    delay(100);
+  }
+  // Probe: the info block must read back (vendor cst3xx_updata_tpinfo), so a
+  // part that merely acknowledges its address does not enable touch.
+  static const uint8_t infoMode[] = {0xD1, 0x01};
+  uint8_t info[28] = {};
+  bool ok = cst328Write(infoMode, sizeof(infoMode));
+  delay(1);
+  ok = ok && cst328Read(0xD1F4, info, sizeof(info));
+  if (!ok) {
+    LOG_ERR("INPUT", "CST328 info read failed; touch disabled");
+    return;
+  }
+  const uint16_t resX = static_cast<uint16_t>(info[4] | (info[5] << 8));
+  const uint16_t resY = static_cast<uint16_t>(info[6] | (info[7] << 8));
+  LOG_INF("INPUT", "CST328 chip 0x%04X project 0x%04X fw 0x%02X%02X%02X%02X res %ux%u tx %u rx %u keys %u",
+          info[18] | (info[19] << 8), info[16] | (info[17] << 8), info[23], info[22], info[21], info[20], resX,
+          resY, info[0], info[2], info[3]);
+  // Normalize against the resolution the controller reports (raw, native
+  // frame), when it is plausible; otherwise keep the profile's ranges.
+  if (resX >= 64 && resX <= 4096 && resY >= 64 && resY <= 4096) {
+    t.rawMinX = 0;
+    t.rawMinY = 0;
+    t.rawMaxX = static_cast<uint16_t>((t.swapXY ? resY : resX) - 1);
+    t.rawMaxY = static_cast<uint16_t>((t.swapXY ? resX : resY) - 1);
+  } else {
+    LOG_ERR("INPUT", "CST328 reported no usable resolution; using the profile's ranges");
+  }
+  static const uint8_t normalMode[] = {0xD1, 0x09};
+  if (!cst328Write(normalMode, sizeof(normalMode))) {
+    LOG_ERR("INPUT", "CST328 normal-mode write failed; touch disabled");
+    return;
+  }
+  cst328Interrupt = true;  // read once: a report may already be waiting
+  if (t.irq >= 0) {
+    pinMode(t.irq, INPUT_PULLUP);
+    attachInterrupt(digitalPinToInterrupt(t.irq), cst328TouchInterrupt, FALLING);
+  }
+  touchDataEnabled = true;
+}
+
+InputManager::Cst328Frame InputManager::decodeCst328Frame(const uint8_t* frame, TouchPoint& point) const {
+  // [6] = 0xAB marks a report; [0] = 0xAB is the idle pattern.
+  if (frame[6] != 0xAB || frame[0] == 0xAB) return Cst328Frame::Skip;
+  // [5]: bit 7 = key report, low bits = finger count.
+  if ((frame[5] & 0x80) || (frame[5] & 0x7F) == 0) return Cst328Frame::Skip;
+  const uint16_t rawX = static_cast<uint16_t>((frame[1] << 4) | (frame[3] >> 4));
+  const uint16_t rawY = static_cast<uint16_t>((frame[2] << 4) | (frame[3] & 0x0F));
+  const auto& t = BoardConfig::ACTIVE.touch;
+  const uint16_t sx = t.swapXY ? rawY : rawX;
+  const uint16_t sy = t.swapXY ? rawX : rawY;
+  point.valid = true;
+  point.x = mapTouchAxis(sx, t.rawMinX, t.rawMaxX, t.rawMaxX - t.rawMinX);
+  point.y = mapTouchAxis(sy, t.rawMinY, t.rawMaxY, t.rawMaxY - t.rawMinY);
+  if (t.flipX) point.x = static_cast<uint16_t>((t.rawMaxX - t.rawMinX) - point.x);
+  if (t.flipY) point.y = static_cast<uint16_t>((t.rawMaxY - t.rawMinY) - point.y);
+  // Low nibble of [0] is point 0's event: 0x06 = contact down.
+  return (frame[0] & 0x0F) == 0x06 ? Cst328Frame::Down : Cst328Frame::Up;
+}
+
+void InputManager::releaseTouchContact(const unsigned long now) {
+  if (!touchPressed) return;
+  touchPressed = false;
+  touchPoint.valid = false;
+  touchReleasedEvent = true;
+  // To the last real sample: a timer release would add its hold-over.
+  lastTouchHeldDurationMs = touchUpPoint.timestamp >= touchDownPoint.timestamp
+                                ? touchUpPoint.timestamp - touchDownPoint.timestamp
+                                : now - touchDownPoint.timestamp;
+}
+
+void InputManager::pollCst328(const unsigned long now) {
+  const auto& t = BoardConfig::ACTIVE.touch;
+  // The vendor reads on a falling INT edge. The latch catches a pulse shorter
+  // than the poll interval; the level read catches a line still held low. A
+  // board without INT polls on the cadence alone.
+  const bool pending = cst328Interrupt || t.irq < 0 || digitalRead(t.irq) == LOW;
+  if (pending && static_cast<int32_t>(now - touchReadAt) >= 0) {
+    touchReadAt = now + TOUCH_SAMPLE_DELAY_MS;
+    cst328Interrupt = false;
+    uint8_t frame[7] = {};
+    const bool ok = cst328Read(0xD000, frame, sizeof(frame));
+    // Acknowledge every read, as the vendor does, valid or not: the controller
+    // holds the report (and INT) until it sees D0 00 AB.
+    static const uint8_t ack[] = {0xD0, 0x00, 0xAB};
+    cst328Write(ack, sizeof(ack));
+    TouchPoint point = {false, 0, 0, now};
+    const Cst328Frame kind = ok ? decodeCst328Frame(frame, point) : Cst328Frame::Skip;
+    if (kind == Cst328Frame::Down) {
+      touchPoint = point;
+      if (!touchPressed) {
+        touchPressed = true;
+        touchPressedEvent = true;
+        touchDownPoint = point;
+        touchUpPoint = point;
+        touchMovedBeyondTapSlop = false;
+        touchMovedBeyondTapReleaseSlop = false;
+      } else {
+        touchUpPoint = point;
+        const int dx = absInt(static_cast<int>(point.x) - static_cast<int>(touchDownPoint.x));
+        const int dy = absInt(static_cast<int>(point.y) - static_cast<int>(touchDownPoint.y));
+        const int tapSlop = touchTapSlopPx();
+        const int releaseSlop = touchSwipeMinPx() - 1;
+        if (dx > tapSlop || dy > tapSlop) touchMovedBeyondTapSlop = true;
+        if (dx > releaseSlop || dy > releaseSlop) touchMovedBeyondTapReleaseSlop = true;
+      }
+      touchReleaseAt = now + TOUCH_IRQ_PULSE_MS;
+    } else if (kind == Cst328Frame::Up) {
+      releaseTouchContact(now);  // the lift report; its point adds nothing to the gesture
+    }
+  }
+  // No down report for TOUCH_IRQ_PULSE_MS: the lift report was missed.
+  if (touchPressed && static_cast<int32_t>(now - touchReleaseAt) >= 0) releaseTouchContact(now);
+}
+#endif  // FREEINK_TOUCH_CST328
+
 // TOUCH_TAP_SLOP_PX and TOUCH_SWIPE_MIN_PX are tuned in the mapped units of the
 // 800x480-class digitizers (mean axis span 639). The Murphy M3's CHSC6x maps to
-// 374x200 (mean 287), where the same counts are more than twice the finger
-// travel and a swipe reads as a tap. For that controller only, scale by the
-// digitizer's mean span, and never above the tuned value. Every other
-// controller keeps the constants unchanged.
+// 374x200 (mean 287) and the T-Deck Pro's CST328 to 319x239 (mean 279), where
+// the same counts are more than twice the finger travel and a swipe reads as a
+// tap. For those two controllers only, scale by the digitizer's mean span, and
+// never above the tuned value. Every other controller keeps the constants.
 int InputManager::scaledTouchPx(const int px) const {
-#if FREEINK_TOUCH_CHSC6X
+#if FREEINK_TOUCH_CHSC6X || FREEINK_TOUCH_CST328
   const auto& t = BoardConfig::ACTIVE.touch;
-  if (t.controller == BoardConfig::TouchController::Chsc6x) {
+  if (t.controller == BoardConfig::TouchController::Chsc6x || t.controller == BoardConfig::TouchController::Cst328) {
     const int span = ((t.rawMaxX - t.rawMinX) + (t.rawMaxY - t.rawMinY)) / 2;
     return std::clamp(px * span / TOUCH_REFERENCE_SPAN, 1, px);
   }

@@ -489,6 +489,16 @@ class InputManager {
   Tma525cReport readTma525cReport(unsigned long now);
   void releaseTma525c(unsigned long now);
   bool gslUploadFirmware();
+  // Hynitron CST328 (LilyGo T-Deck Pro V1.0): 2-byte register protocol at 0x1A.
+  void beginCst328();
+  void pollCst328(unsigned long now);
+  bool cst328Write(const uint8_t* bytes, uint8_t len);
+  bool cst328Read(uint16_t reg, uint8_t* buf, uint8_t len);
+  // One 7-byte report from 0xD000: Skip for a frame that carries no contact
+  // (bad marker, key-only, no finger), else point 0 and whether it is down.
+  enum class Cst328Frame : uint8_t { Skip, Down, Up };
+  Cst328Frame decodeCst328Frame(const uint8_t* frame, TouchPoint& point) const;
+  void releaseTouchContact(unsigned long now);
 
   enum class MultiTouchGestureState : uint8_t { Idle, Tracking, Blocked };
   struct TrackedTouchContact {
