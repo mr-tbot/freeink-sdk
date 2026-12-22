@@ -14,6 +14,7 @@
 #include "src/driver/M5OfficialDriver.h"
 #include "src/driver/PaperMonoDriver.h"
 #include "src/driver/Ssd2677Driver.h"
+#include "src/driver/Uc8253Gdeq031Driver.h"
 #include "src/driver/Uc8253MurphyDriver.h"
 #include "src/driver/Uc8253X3Driver.h"
 #include "src/driver/Uc8279Driver.h"
@@ -35,6 +36,7 @@ static_assert(ownsControllerIdentity<M5OfficialDriver>);
 static_assert(ownsControllerIdentity<PaperMonoDriver>);
 static_assert(ownsControllerIdentity<Ssd2677Driver>);
 static_assert(ownsControllerIdentity<Uc8253MurphyDriver>);
+static_assert(ownsControllerIdentity<Uc8253Gdeq031Driver>);
 static_assert(ownsControllerIdentity<Uc8253X3Driver>);
 static_assert(ownsControllerIdentity<Uc8279Driver>);
 static_assert(ownsControllerIdentity<Uc8279cA4Driver>);
