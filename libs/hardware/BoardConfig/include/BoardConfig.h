@@ -689,6 +689,11 @@ struct BatteryGaugeConfig {
   // BQ27220 cell capacity for BatteryMonitor::loadDesignCapacity(); 0 = leave it alone.
   uint16_t designCapacityMah = 0;
   ChargerType chargerType = ChargerType::Bq25896;  // register map for chargerAddr
+  // BQ25896 only: fast-charge current for BatteryMonitor::configureCharger(),
+  // which then applies the LilyGo T-Deck Pro factory charge profile around it
+  // (watchdog off, 1000 mA input limit, 4208 mV, 128 mA precharge and
+  // termination). 0 = leave the charger at whatever configuration it has.
+  uint16_t chargeCurrentMa = 0;
 };
 
 struct InputPins {
@@ -1317,7 +1322,10 @@ constexpr BoardProfile PAPER_MONO = {
 constexpr BoardProfile MURPHY_M3 = {
     Board::MurphyM3,
     "murphy_m3",
-    InputStyle::DigitalFiveKey,
+    // Three keys: up (GPIO1), down (GPIO2), and OK on GPIO0, which is also
+    // power. Shared-pin style: a click is OK, a hold is power. The five-key
+    // style reported every OK click as a power click too.
+    InputStyle::DigitalConfirmPowerHold,
     DisplayController::UC8253,
     // Framebuffer is landscape 416x240: the panel is a 240x416 controller held
     // rotated 90°, and the Murphy driver rotates each plane into controller RAM.
@@ -1574,9 +1582,9 @@ constexpr BoardProfile LILYGO_TDECK_PRO_V10 = {
     NO_FLIP,
     NO_SDMMC,
     // BQ27220 gauge (0x55) + BQ25896 charger (0x6B), 1400 mAh cell (vendor
-    // FACTORY_BATTERY_DESIGN_CAPACITY_MAH). The charger is left at its power-on
-    // configuration; see the support doc.
-    {13, 14, 100000, 0x55, 0x6B, 0, GaugeType::Bq27220, 1400},
+    // FACTORY_BATTERY_DESIGN_CAPACITY_MAH), charged at the vendor's 512 mA
+    // (FACTORY_BQ25896_FAST_CHARGE_MA) instead of the charger's power-on 2048 mA.
+    {13, 14, 100000, 0x55, 0x6B, 0, GaugeType::Bq27220, 1400, ChargerType::Bq25896, 512},
     NO_MIC,      // PDM mic on 17/18: not supported yet
     NO_SENSORS,  // LTR-553 (0x23) and BHI260AP (0x28) have no SDK driver; their rails stay off
     1.0f,

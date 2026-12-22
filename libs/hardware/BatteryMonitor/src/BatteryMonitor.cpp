@@ -906,6 +906,38 @@ bool BatteryMonitor::configureCharger() {
     }
     return true;
   }
+  if (c.addr != 0 && c.type == BoardConfig::ChargerType::Bq25896) {
+    const uint16_t ichg = BoardConfig::ACTIVE.batteryGauge.chargeCurrentMa;
+    if (ichg == 0) return false;  // this board leaves its charger alone
+    // The LilyGo T-Deck Pro factory profile (examples/factory/factory.ino
+    // bq25896_apply_factory_profile, register writes as XPowersLib
+    // PowersBQ25896.tpp does them), in its order. REG14 bit 7 first resets every
+    // register, which also re-arms the 40 s I2C watchdog the next step turns off;
+    // without that, a watchdog expiry would put the 2048 mA default back.
+    const uint8_t steps[][3] = {
+        {0x14, 0x80, 0x80},  // resetDefault: REG_RST
+        {0x07, 0x30, 0x00},  // disableWatchdog: WATCHDOG = 00
+        {0x00, 0x80, 0x00},  // exitHizMode: EN_HIZ = 0
+        {0x03, 0x30, 0x10},  // disableOTG: OTG_CONFIG = 0, CHG_CONFIG = 1
+        {0x09, 0x20, 0x00},  // enableBatterPowerPath: BATFET_DIS = 0
+        {0x00, 0x3F, 0x12},  // setInputCurrentLimit(1000): IINLIM = (1000 - 100) / 50
+        {0x03, 0x0E, 0x06},  // setSysPowerDownVoltage(3300): SYS_MIN = (3300 - 3000) / 100
+        {0x06, 0xFC, 0x5C},  // setChargeTargetVoltage(4208): VREG = (4208 - 3840) / 16 = 23
+        {0x04, 0x7F, static_cast<uint8_t>(std::min<uint16_t>(ichg / 64, 0x7F))},  // ICHG, 64 mA steps
+        {0x05, 0xF0, 0x10},  // setPrechargeCurr(128): IPRECHG = (128 - 64) / 64
+        {0x05, 0x0F, 0x01},  // setTerminationCurr(128): ITERM = (128 - 64) / 64
+        {0x07, 0x80, 0x80},  // enableChargingTermination: EN_TERM = 1
+    };
+    // The vendor's last step, enableMeasure (continuous ADC), is left out: it
+    // configures no charging, and it would keep the ADC converting through sleep.
+    for (const auto& s : steps) {
+      uint8_t old = 0;
+      if (!readReg8(c.addr, s[0], old)) return false;
+      const uint8_t next = static_cast<uint8_t>((old & ~s[1]) | (s[2] & s[1]));
+      if ((next != old || s[0] == 0x14) && !writeReg8(c.addr, s[0], next)) return false;
+    }
+    return true;
+  }
   if (c.addr == 0 || c.type != BoardConfig::ChargerType::Sgm41562) return false;
   uint8_t gate = 0xFF;
   if (!readReg8(c.addr, 0x0B, gate) || gate != 0) return false;

@@ -24,6 +24,13 @@ c++ -std=c++17 -Wall -Wextra -Werror \
   -Istubs -I../../include -I../../../BoardConfig/include -I../../../XteinkDetect/test/host/stubs \
   test_aw32001.cpp -o "$BUILD_DIR/test_aw32001"
 "$BUILD_DIR/test_aw32001"
+for device in TDECK_PRO_V10 LILYGO; do
+  c++ -std=c++17 -Wall -Wextra -Werror \
+    -DFREEINK_DEVICE_$device=1 \
+    -Istubs -I../../include -I../../../BoardConfig/include -I../../../XteinkDetect/test/host/stubs \
+    test_bq25896.cpp -o "$BUILD_DIR/test_bq25896_$device"
+  "$BUILD_DIR/test_bq25896_$device"
+done
 c++ -std=c++17 -Wall -Wextra -Werror \
   -DFREEINK_DEVICE_EEGO_A4=1 \
   -Istubs -I../../include -I../../../BoardConfig/include -I../../../XteinkDetect/test/host/stubs \
