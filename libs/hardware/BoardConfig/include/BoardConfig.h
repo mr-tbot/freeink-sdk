@@ -105,15 +105,20 @@
 #ifndef FREEINK_DEVICE_E1001
 #define FREEINK_DEVICE_E1001 0
 #endif
+// LilyGo T-Deck Pro, hardware V1.0 only. V1.1 and Max differ in GPIOs, so each
+// gets its own flag and profile when added; see docs/lilygo-tdeck-pro-support.md.
+#ifndef FREEINK_DEVICE_TDECK_PRO_V10
+#define FREEINK_DEVICE_TDECK_PRO_V10 0
+#endif
 
 // --- 2) Coherence: exactly one MCU family, at least one device ---------------
 #if !(FREEINK_DEVICE_X4 || FREEINK_DEVICE_X3 || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC || FREEINK_DEVICE_M5 || \
       FREEINK_DEVICE_MURPHY || FREEINK_DEVICE_SILKSCREEN || FREEINK_DEVICE_LILYGO || FREEINK_DEVICE_M5PAPER ||               \
       FREEINK_DEVICE_STICKY || FREEINK_DEVICE_PAPERMONO || FREEINK_DEVICE_PAPERS3 || FREEINK_DEVICE_MURPHY_M4 ||         \
       FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_ONEPAGE || FREEINK_DEVICE_WS397 || FREEINK_DEVICE_METALIO_EINK4 || \
-      FREEINK_DEVICE_PICCO || FREEINK_DEVICE_METALIO_EINK4_PLUS || FREEINK_DEVICE_E1001)
+      FREEINK_DEVICE_PICCO || FREEINK_DEVICE_METALIO_EINK4_PLUS || FREEINK_DEVICE_E1001 || FREEINK_DEVICE_TDECK_PRO_V10)
 #error \
-    "FreeInk: no device selected. Pass at least one -DFREEINK_DEVICE_<NAME> (X4, X3, X4PRO, X4CLASSIC, M5, MURPHY, SILKSCREEN, LILYGO, M5PAPER, STICKY, PAPERMONO, PAPERS3, MURPHY_M4, EEGO_A4, ONEPAGE, WS397, METALIO_EINK4, PICCO, METALIO_EINK4_PLUS, E1001) in your build env — see platformio.sample.ini."
+    "FreeInk: no device selected. Pass at least one -DFREEINK_DEVICE_<NAME> (X4, X3, X4PRO, X4CLASSIC, M5, MURPHY, SILKSCREEN, LILYGO, M5PAPER, STICKY, PAPERMONO, PAPERS3, MURPHY_M4, EEGO_A4, ONEPAGE, WS397, METALIO_EINK4, PICCO, METALIO_EINK4_PLUS, E1001, TDECK_PRO_V10) in your build env — see platformio.sample.ini."
 #endif
 // Each device belongs to one MCU family; a binary targets exactly one. X3/X4 are
 // ESP32-C3; M5 PaperColor/Murphy/Silkscreen/LilyGo are ESP32-S3; M5Paper v1.1 is the
@@ -126,7 +131,7 @@
   (FREEINK_DEVICE_M5 || FREEINK_DEVICE_MURPHY || FREEINK_DEVICE_SILKSCREEN || FREEINK_DEVICE_LILYGO ||        \
    FREEINK_DEVICE_STICKY || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC || FREEINK_DEVICE_PAPERMONO ||  \
    FREEINK_DEVICE_PAPERS3 || FREEINK_DEVICE_MURPHY_M4 || FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_WS397 || FREEINK_DEVICE_METALIO_EINK4 || \
-   FREEINK_DEVICE_PICCO || FREEINK_DEVICE_E1001)
+   FREEINK_DEVICE_PICCO || FREEINK_DEVICE_E1001 || FREEINK_DEVICE_TDECK_PRO_V10)
 #define FREEINK_MCU_ESP32 (FREEINK_DEVICE_M5PAPER)
 #define FREEINK_MCU_S31 (FREEINK_DEVICE_METALIO_EINK4_PLUS)
 #if (FREEINK_MCU_C3 + FREEINK_MCU_C61 + FREEINK_MCU_S3 + FREEINK_MCU_ESP32 + FREEINK_MCU_S31) != 1
@@ -196,6 +201,13 @@
 #else
 #define FREEINK_DRIVER_UC8253_MURPHY 0
 #endif
+// LilyGo T-Deck Pro: GDEQ031T10 (240x320) on a UC8253 running its OTP waveforms.
+// Same controller as Murphy, different init, so a sibling driver.
+#if FREEINK_DEVICE_TDECK_PRO_V10
+#define FREEINK_DRIVER_UC8253_GDEQ031 1
+#else
+#define FREEINK_DRIVER_UC8253_GDEQ031 0
+#endif
 // LilyGo T5 S3 and M5Stack PaperS3: raw-parallel ED047TC1 via LovyanGFX (M5GFX).
 // External-bus driver; each board injects its own bus pins/power in an
 // LgfxEpdConfig (PaperS3's rails are plain GPIOs, LilyGo's ride a PMIC+expander).
@@ -242,7 +254,8 @@
 #define FREEINK_TOUCH_DEVICE_SELECTED                                                                   \
   (FREEINK_DEVICE_MURPHY || FREEINK_DEVICE_LILYGO || FREEINK_DEVICE_M5PAPER || FREEINK_DEVICE_STICKY || \
    FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_PAPERMONO || FREEINK_DEVICE_PAPERS3 || FREEINK_DEVICE_MURPHY_M4 || \
-   FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_PICCO || FREEINK_DEVICE_METALIO_EINK4_PLUS)
+   FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_PICCO || FREEINK_DEVICE_METALIO_EINK4_PLUS || \
+   FREEINK_DEVICE_TDECK_PRO_V10)
 #ifndef FREEINK_CAP_TOUCH
 #define FREEINK_CAP_TOUCH FREEINK_TOUCH_DEVICE_SELECTED
 #endif
@@ -287,6 +300,9 @@
 #endif
 #ifndef FREEINK_TOUCH_TMA525C  // Onyx Picco
 #define FREEINK_TOUCH_TMA525C (FREEINK_CAP_TOUCH && (FREEINK_TOUCH_ALL_DRIVERS || FREEINK_DEVICE_PICCO))
+#endif
+#ifndef FREEINK_TOUCH_CST328  // LilyGo T-Deck Pro V1.0
+#define FREEINK_TOUCH_CST328 (FREEINK_CAP_TOUCH && (FREEINK_TOUCH_ALL_DRIVERS || FREEINK_DEVICE_TDECK_PRO_V10))
 #endif
 // GT911 INT as a light-sleep wake source (InputManager::touchWakeIrqPin). OPT-IN
 // (default off), not board-derived. Inert unless FREEINK_TOUCH_GT911 is also set:
@@ -376,7 +392,7 @@
 #define FREEINK_BATTERY_I2C_GAUGE                                                            \
   (FREEINK_DEVICE_X3 || FREEINK_DEVICE_LILYGO || FREEINK_DEVICE_STICKY || FREEINK_DEVICE_X4PRO || \
    FREEINK_DEVICE_X4CLASSIC || FREEINK_DEVICE_WS397 || FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_PICCO || \
-   FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_METALIO_EINK4_PLUS)
+   FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_METALIO_EINK4_PLUS || FREEINK_DEVICE_TDECK_PRO_V10)
 #endif
 #ifndef FREEINK_CAP_COLOR
 #define FREEINK_CAP_COLOR (FREEINK_DEVICE_M5)
@@ -528,6 +544,7 @@ enum class Board : uint8_t {
                 // firmware.
   MetalioEInk4Plus,  // ESP32-S31, E0470A14-AF 1216x684 raw parallel (EPDiy), FT6336U, TCA9555
   SeeedE1001,   // Seeed reTerminal E1001: ESP32-S3, UC8179 7.5" 800x480 SPI panel, 3 keys, microSD over SPI
+  LilyGoTDeckProV10,  // LilyGo T-Deck Pro V1.0: ESP32-S3, GDEQ031T10 (UC8253) 240x320, CST328, TCA8418 keyboard
   DeLink [[deprecated("renamed to Board::Silkscreen")]] = Silkscreen,
 };
 
@@ -568,7 +585,8 @@ enum class DisplayController : uint8_t {
 
 // Optional capacitive touch controller.
 // Tma525c: Parade TMA525C (PIP protocol), Onyx Picco at I2C 0x24.
-enum class TouchController : uint8_t { None, Chsc6x, Gt911, Ft5x06, Ft6336u, Gslx680, Cst816s, Tma525c };
+// Cst328: Hynitron CST328 (2-byte register protocol), LilyGo T-Deck Pro V1.0 at I2C 0x1A.
+enum class TouchController : uint8_t { None, Chsc6x, Gt911, Ft5x06, Ft6336u, Gslx680, Cst816s, Tma525c, Cst328 };
 
 // Optional audio output path. Murphy M3 ships an ES8388-compatible stereo
 // codec (I2S slave, control over the shared touch I2C bus) — the contract was
@@ -1507,6 +1525,63 @@ constexpr BoardProfile LILYGO_T5S3 = {
     // are correct at the defaults. Compare the X4 Pro's 7px sides.
     {9, 8, 3, 8}};
 
+// --- LilyGo T-Deck Pro V1.0 (3.1" GDEQ031T10, UC8253) — ESP32-S3 ----------------
+// Hardware V1.0 only (no DRV2605 at 0x5A, no XL9555 at 0x20). V1.1 and Max move
+// the EPD reset, the touch reset and the backlight, so they are separate
+// profiles (not implemented yet). Pin sources, per pin, are in
+// docs/lilygo-tdeck-pro-support.md (vendor examples/factory/utilities.h).
+//   * Display: 240x320 portrait controller held as a 320x240 landscape
+//     framebuffer; Uc8253Gdeq031Driver rotates each plane into controller RAM.
+//     No EPD reset line on V1.0 (soft reset only).
+//   * One SPI bus (SCK36 MOSI33 MISO47) shared by EPD CS34, SD CS48 and LoRa CS3.
+//   * One I2C bus (SDA13 SCL14): CST328 0x1A, TCA8418 keyboard 0x34, BQ27220
+//     0x55, BQ25896 0x6B. Run at 100 kHz, the vendor's Wire default; every user
+//     of the bus shares the first Wire.begin().
+//   * Keyboard, rail and chip-select parking, and the revision check are in the
+//     BoardTDeckPro library; input.power is BOOT (GPIO0).
+//   * The power fields stay unassigned: the rail enables (GPIO38/39/41/46)
+//     differ between revisions, so only BoardTDeckPro drives them, after its
+//     revision check (holdPowerRails() runs before any probe).
+constexpr BoardProfile LILYGO_TDECK_PRO_V10 = {
+    Board::LilyGoTDeckProV10,
+    "lilygo_tdeck_pro_v10",
+    InputStyle::DigitalButtons,  // BOOT only; the keyboard reaches InputManager through a button hook
+    DisplayController::UC8253,
+    320,
+    240,
+    {36, 33, 34, 35, PIN_UNASSIGNED, 37, PIN_UNASSIGNED},  // sclk mosi cs dc rst(none on V1.0) busy, no rail
+    0,  // displaySpiHz: 0 -> Uc8253Gdeq031Driver default (2 MHz, as the vendor factory)
+    // SD on the shared SPI bus, CS48. No SD rail, so sleep holds CS HIGH. 4 MHz
+    // is the Arduino SD library default the vendor factory mounts with.
+    {36, 47, 33, 48, PIN_UNASSIGNED, false, 4000000, true, true, /*holdCsInSleep=*/true},
+    {PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 0,
+     false},         // power = BOOT (GPIO0), active-low
+    PIN_UNASSIGNED,  // batteryAdc: none, the BQ27220 gauge reports
+    PIN_UNASSIGNED,  // batteryChargeStatus: read from the BQ25896 over I2C
+    2.0f,            // unused (no ADC)
+    PIN_UNASSIGNED,  // usbDetect: BQ25896 VBUS status
+    // CST328 at 0x1A, INT12 (active-low), RST45. The digitizer reports in the
+    // panel's native 240x320 portrait frame; swapXY + flipY put it in the
+    // landscape framebuffer frame (fb x = raw y, fb y = 239 - raw x), the inverse
+    // of the driver's rotation. Ranges are post-swap; InputManager replaces them
+    // with the resolution the controller reports, when it reports a plausible one.
+    {TouchController::Cst328, 13, 14, 12, 45, 0x1A, 0, 319, 0, 239, false, 0, true, false,
+     /*powerEnable=*/PIN_UNASSIGNED, /*swapXY=*/true, /*flipX=*/false, /*flipY=*/true, /*hasHomeKey=*/false,
+     /*powerEnableActiveHigh=*/true},
+    NO_FRONTLIGHT,  // V1.0 has no front light (V1.1: GPIO45, Max: GPIO41)
+    NO_AUDIO,       // optional PCM5102A on I2S 7/8/9: not supported yet
+    NO_LEDS,
+    NO_FLIP,
+    NO_SDMMC,
+    // BQ27220 gauge (0x55) + BQ25896 charger (0x6B), 1400 mAh cell (vendor
+    // FACTORY_BATTERY_DESIGN_CAPACITY_MAH). The charger is left at its power-on
+    // configuration; see the support doc.
+    {13, 14, 100000, 0x55, 0x6B, 0, GaugeType::Bq27220, 1400},
+    NO_MIC,      // PDM mic on 17/18: not supported yet
+    NO_SENSORS,  // LTR-553 (0x23) and BHI260AP (0x28) have no SDK driver; their rails stay off
+    1.0f,
+    {}};  // power: see the note above
+
 // --- M5Paper v1.1 4.7" (ED047TC1 behind an IT8951E controller) — ESP32 --------
 // 540x960 16-gray panel driven through an IT8951E timing controller over SPI
 // (MOSI12 MISO13 SCLK14 CS15, HRDY/busy GPIO27, EPD power-enable GPIO23). The
@@ -2383,7 +2458,11 @@ constexpr uint32_t MAX_FRAMEBUFFER_BYTES = cmax(
                              cmax(FREEINK_DEVICE_METALIO_EINK4 ? panelBytes(METALIO_EINK4) : 0u,
                                   cmax(FREEINK_DEVICE_PICCO ? panelBytes(PICCO) : 0u,
                                        cmax(FREEINK_DEVICE_METALIO_EINK4_PLUS ? panelBytes(METALIO_EINK4_PLUS) : 0u,
-                                            FREEINK_DEVICE_E1001 ? panelBytes(SEEED_E1001) : 0u)))))))));
+                                            cmax(FREEINK_DEVICE_E1001 ? panelBytes(SEEED_E1001) : 0u,
+                                                 FREEINK_DEVICE_TDECK_PRO_V10 ? panelBytes(LILYGO_TDECK_PRO_V10)
+                                                                              : 0u))))))))));
+static_assert(!FREEINK_DEVICE_TDECK_PRO_V10 || panelBytes(LILYGO_TDECK_PRO_V10) == 9600,
+              "T-Deck Pro framebuffer must be 9,600 bytes (320/8 x 240)");
 
 // Compile-time default device — the profile ACTIVE starts as. With a single
 // device in the build this is the only device; with several same-MCU devices it
@@ -2394,6 +2473,8 @@ constexpr BoardProfile DEFAULT_DEVICE = METALIO_EINK4;
 constexpr BoardProfile DEFAULT_DEVICE = METALIO_EINK4_PLUS;
 #elif FREEINK_DEVICE_E1001
 constexpr BoardProfile DEFAULT_DEVICE = SEEED_E1001;
+#elif FREEINK_DEVICE_TDECK_PRO_V10
+constexpr BoardProfile DEFAULT_DEVICE = LILYGO_TDECK_PRO_V10;
 #elif FREEINK_DEVICE_WS397
 constexpr BoardProfile DEFAULT_DEVICE = WS_EPAPER_397;
 #elif FREEINK_DEVICE_PICCO
@@ -2426,10 +2507,18 @@ constexpr BoardProfile DEFAULT_DEVICE = XTEINK_X4_PRO;
 constexpr BoardProfile DEFAULT_DEVICE = XTEINK_X4_CLASSIC;
 #elif FREEINK_DEVICE_X3 && !FREEINK_DEVICE_X4
 constexpr BoardProfile DEFAULT_DEVICE = XTEINK_X3;  // X3-only binary
-#else
+#elif FREEINK_DEVICE_X4
 // X4-only or the dual X3+X4 C3 binary: boot as X4, runtime-swap to X3 on detect.
 constexpr BoardProfile DEFAULT_DEVICE = XTEINK_X4;
+#else
+// A device flag with no branch above used to fall through to the X4 profile
+// and drive X4 pins on other hardware. Add the new device's branch.
+#error "BoardConfig: the selected FREEINK_DEVICE_* has no DEFAULT_DEVICE branch"
 #endif
+// Every framebuffer the build can select must fit the facade's static buffer;
+// a device missing from MAX_FRAMEBUFFER_BYTES fails here instead of overrunning.
+static_assert(MAX_FRAMEBUFFER_BYTES >= panelBytes(DEFAULT_DEVICE),
+              "MAX_FRAMEBUFFER_BYTES has no term for DEFAULT_DEVICE's panel");
 
 // True when this build compiles InputManager's driver for `c` (FREEINK_TOUCH_*).
 constexpr bool touchDriverCompiled(TouchController c) {
@@ -2450,6 +2539,8 @@ constexpr bool touchDriverCompiled(TouchController c) {
       return FREEINK_TOUCH_CST816S;
     case TouchController::Tma525c:
       return FREEINK_TOUCH_TMA525C;
+    case TouchController::Cst328:
+      return FREEINK_TOUCH_CST328;
   }
   return false;
 }
@@ -2482,6 +2573,8 @@ FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_METALIO_EINK4, METALIO_EINK4);
 FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_WS397, WS_EPAPER_397);
 FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_PICCO, PICCO);
 FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_METALIO_EINK4_PLUS, METALIO_EINK4_PLUS);
+FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_E1001, SEEED_E1001);
+FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_TDECK_PRO_V10, LILYGO_TDECK_PRO_V10);
 FREEINK_CHECK_TOUCH_DRIVER(1, DEFAULT_DEVICE);  // a device missing above still boots as this
 #undef FREEINK_CHECK_TOUCH_DRIVER
 #endif
@@ -2602,6 +2695,11 @@ inline bool selectDevice(Board which) {
       ACTIVE = SEEED_E1001;
       break;
 #endif
+#if FREEINK_DEVICE_TDECK_PRO_V10
+    case Board::LilyGoTDeckProV10:
+      ACTIVE = LILYGO_TDECK_PRO_V10;
+      break;
+#endif
     default:
       return false;
   }
@@ -2630,6 +2728,7 @@ inline bool isOnePage() { return ACTIVE.board == Board::OnePage; }
 inline bool isWsEpaper397() { return ACTIVE.board == Board::WsEpaper397; }
 inline bool isPicco() { return ACTIVE.board == Board::Picco; }
 inline bool isSeeedE1001() { return ACTIVE.board == Board::SeeedE1001; }
+inline bool isLilyGoTDeckProV10() { return ACTIVE.board == Board::LilyGoTDeckProV10; }
 inline bool hasTouch() { return ACTIVE.touch.controller != TouchController::None; }
 inline bool hasHomeKey() { return ACTIVE.touch.hasHomeKey; }
 // Front Left/Right keys. Their absence means a side rocker (three side keys +

@@ -4,16 +4,19 @@
 // every helper holds this lock for one complete transfer. Recursive: helpers may nest.
 //
 // The Metalio boards enable it (see metalio::ensureBooted() and metalioplus::ensureBooted()),
-// and EEGO A4 enables it before its touch controller boots in a background task; on every
-// other board it does nothing until it has been tested there.
-#if defined(ESP_PLATFORM) && (FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS || FREEINK_DEVICE_EEGO_A4)
+// EEGO A4 enables it before its touch controller boots in a background task, and the T-Deck
+// Pro enables it in BoardTDeckPro::begin() (touch, keyboard and battery share one bus; not yet
+// checked on a device). On every other board it does nothing until it has been tested there.
+#if defined(ESP_PLATFORM) && (FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS || FREEINK_DEVICE_EEGO_A4 || \
+                              FREEINK_DEVICE_TDECK_PRO_V10)
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #endif
 
 namespace freeink {
 
-#if defined(ESP_PLATFORM) && (FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS || FREEINK_DEVICE_EEGO_A4)
+#if defined(ESP_PLATFORM) && (FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS || FREEINK_DEVICE_EEGO_A4 || \
+                              FREEINK_DEVICE_TDECK_PRO_V10)
 inline bool& i2cBusLockEnabled() {
   static bool enabled = false;
   return enabled;
