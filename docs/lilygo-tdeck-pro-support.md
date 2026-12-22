@@ -71,29 +71,47 @@ All from `examples/factory/utilities.h` of the V1.0 factory firmware, by line.
 
 `Uc8253Gdeq031Driver` (`FREEINK_DRIVER_UC8253_GDEQ031`) is a sibling of the Murphy
 UC8253 driver: the same controller, but this glass runs the controller's OTP
-waveforms and the board has no reset line. The sequences follow GxEPD2's
-`GxEPD2_310_GDEQ031T10` (vendored by LilyGo, `lib/GxEPD2/src/gdeq/`):
+waveforms and the board has no reset line. The refresh sequence is the one measured
+on the owner's V1.0 with another firmware (DATA-Deck commit 8b2b97c, "T-Deck Pro
+e-paper: rebuild the refresh sequence from the vendor sample"), which the owner
+confirmed on the glass after an earlier version left horizontal lines:
 
 - **Geometry.** The profile is a 320×240 landscape framebuffer; the controller is
   240×320 portrait. The driver takes both sizes from the profile and writes
   controller pixel (cx, cy) from framebuffer pixel (cy, 239−cx), the Murphy
   rotation. With the reader's portrait rotation, logical (x, y) lands on
-  controller (x, y), the orientation LilyGo runs.
-- **Init, before every refresh:** soft reset `00: 1E 0D`, 1 ms, then `00: 1F 0D`
-  (PSR: OTP LUT, B/W). No power, booster, PLL, resolution, VCOM or LUT writes.
-- **Full and Half:** the new frame into both planes, `50: 97`, power on, refresh.
-  No forced temperature, so the panel uses its temperature-compensated waveform
-  (about 3 s at 25 °C; GxEPD2's forced-temperature 1.1 s variant is not used).
-  CrossPoint's every-N-pages refresh is a Half refresh, so the periodic ghost
-  clear keeps the full temperature range.
-- **Fast:** previous frame into DTM1, new frame into DTM2, `E0: 02`, `E5: 79`,
-  `50: D7`, power on, refresh. The soft reset before the next refresh drops the
-  forced temperature.
+  controller (x, y), the orientation LilyGo runs. 30 bytes per controller row,
+  320 rows, MSB first. The framebuffer's 1 is white, as is the controller's, so
+  bytes go out as they are (DATA-Deck inverts because its framebuffer's 1 is black).
+- **Every refresh, in this order:**
+
+  | Step | Bytes | Note |
+  |---|---|---|
+  | soft reset | `00: 1E 0D`, wait BUSY | after a deep sleep, the reset line instead (V1.1, Max) |
+  | panel setting | `00: 1F 0D` | OTP LUT, B/W; no power, booster, PLL, VCOM or LUT writes |
+  | power on | `04`, wait BUSY | always: the soft reset switched the booster off (measured 40 ms) |
+  | Fast only | `E0: 02`, `E5: 79`, `50: D7`, `91`, `90: 00 EF 00 00 01 3F 01` | partial waveform, fixed temperature, full-screen window |
+  | old plane | `10` + what is on the glass | tracked by the driver; white after power-up |
+  | new plane | `13` + the new frame | |
+  | refresh | `12`, 300 µs, wait BUSY | measured about 780 ms partial, about 3 s normal |
+  | Fast only | `92` | partial out, only after BUSY |
+  | power off | `02`, wait BUSY | after every refresh (measured 41 ms) |
+
+- **Full and Half** write no waveform registers: the temperature-compensated OTP
+  waveform. CrossPoint's every-N-pages refresh is a Half refresh, so the periodic
+  ghost clear keeps the full temperature range. The forced-temperature fast full
+  refresh (`E0: 02`, `E5: 5A`, about 1 s) is not used.
+- **The old plane** is the driver's own copy of the glass (one 9,600-byte plane),
+  not the host's `prev`: CrossPoint runs single-buffered and passes none. The four
+  causes of the earlier lines, all ruled out here: refreshing without power-on
+  after the soft reset; an old plane never written before the first refresh, or
+  written after it; `92` sent while BUSY was low; SPI at 10 MHz.
 - **Cadence.** The driver never promotes a Fast refresh itself; the host owns the
   ghost-clear cadence. The panel datasheet advises a full refresh after five fast
   ones (`gdeq031.txt:645-646`).
-- **Sleep.** Power off. `07: A5` deep sleep is sent only when the profile has an
-  EPD reset pin, because only a reset pulse wakes the controller; V1.0 has none.
+- **Sleep.** The panel is already powered off. `07: A5` deep sleep is sent only
+  when the profile has an EPD reset pin, because only a reset pulse wakes the
+  controller; V1.0 has none.
 - **Bus.** 2 MHz (vendor `FACTORY_EPD_SPI_HZ`, `factory.ino:42`), BUSY active-low.
   `spiMiso()` and `coCs()` return the SD card's MISO and CS so the shared bus comes
   up with MISO and the card stays deselected. Each refresh blocks until BUSY
@@ -157,46 +175,76 @@ The keyboard has two outputs:
 - **Navigation buttons** (default): `InputManager::setButtonHook()` reports
   BTN_UP (W, I), BTN_DOWN (S, K, Space), BTN_LEFT (A, J), BTN_RIGHT (D, L),
   BTN_CONFIRM (Enter) and BTN_BACK (Backspace) while held. A key pressed and
-  released between two polls still reports for 40 ms, past InputManager's debounce.
+  released between two polls still reports until the hook has returned it on two
+  calls more than 10 ms apart (twice InputManager's debounce), however far apart
+  the calls are, so a quick tap is never lost.
 - **Text** (`setTextEntry(true)`): the hook reports no buttons and each key press is
   queued (16 entries) as a `freeink::KeyEvent` for `popKey()`: `ch` for printable
   keys, `special` Enter, Backspace or Escape, `keycode` the TCA8418 key number,
   `mods` bit 1 Shift or caps lock, bit 2 Alt.
+- **Light** (GPIO42): off at boot and in navigation mode. A key typed in text mode
+  turns it on for 5 s from the last key; leaving text mode and sleep turn it off
+  (sleep holds it LOW).
 
 ## Battery
 
-Data only: `{13, 14, 100000, 0x55, 0x6B, 0, Bq27220, 1400}`. `BatteryMonitor` reads
-voltage and state of charge from the BQ27220, and charge state (REG0B CHRG_STAT)
-and USB presence (VBUS_STAT, PG_STAT) from the BQ25896. `loadDesignCapacity()`
-writes the 1400 mAh cell (vendor `FACTORY_BATTERY_DESIGN_CAPACITY_MAH`,
-`factory.ino:33`) when the consumer calls it.
+`{13, 14, 100000, 0x55, 0x6B, 0, Bq27220, 1400, Bq25896, 512}`. `BatteryMonitor`
+reads voltage and state of charge from the BQ27220, and charge state (REG0B
+CHRG_STAT) and USB presence (VBUS_STAT, PG_STAT) from the BQ25896.
+`loadDesignCapacity()` writes the 1400 mAh cell (vendor
+`FACTORY_BATTERY_DESIGN_CAPACITY_MAH`, `factory.ino:33`) when the consumer calls it.
 
-**Not configured:** the SDK writes nothing to the BQ25896, which runs at its
-power-on settings. The vendor factory firmware sets input limit 1000 mA, minimum
-system voltage 3.3 V, charge voltage 4.208 V, fast charge 512 mA, precharge and
-termination 128 mA, and turns off the watchdog, Hi-Z and OTG
-(`factory.ino:314-330`), and re-applies that every 5 s on USB when not charging
-(`:356-387`). The BQ25896's power-on fast-charge current is higher than the
-vendor's 512 mA (2 A by the datasheet; not checked here). `enterShipMode()`
-(REG09 BATFET_DIS) works for this charger.
+**Charger.** `configureCharger()` applies the vendor factory profile
+(`factory.ino:314-330`, `bq25896_apply_factory_profile`, through XPowersLib
+`PowersBQ25896.tpp`), in the vendor's order, as read-modify-writes:
+
+| Register | Bits | Value | Vendor call |
+|---|---|---|---|
+| REG14 | 7 REG_RST | 1 | `resetDefault()` |
+| REG07 | 5:4 WATCHDOG | 00 (off) | `disableWatchdog()` |
+| REG00 | 7 EN_HIZ | 0 | `exitHizMode()` |
+| REG03 | 5 OTG_CONFIG, 4 CHG_CONFIG | 0, 1 | `disableOTG()` |
+| REG09 | 5 BATFET_DIS | 0 | `enableBatterPowerPath()` |
+| REG00 | 5:0 IINLIM | 0x12 = 1000 mA | `setInputCurrentLimit(1000)` |
+| REG03 | 3:1 SYS_MIN | 3 = 3.3 V | `setSysPowerDownVoltage(3300)` |
+| REG06 | 7:2 VREG | 23 = 4208 mV | `setChargeTargetVoltage(4208)` |
+| REG04 | 6:0 ICHG | 8 = 512 mA | `setChargerConstantCurr(512)` |
+| REG05 | 7:4 IPRECHG | 1 = 128 mA | `setPrechargeCurr(128)` |
+| REG05 | 3:0 ITERM | 1 = 128 mA | `setTerminationCurr(128)` |
+| REG07 | 7 EN_TERM | 1 | `enableChargingTermination()` |
+
+The fast-charge current comes from the profile's `chargeCurrentMa` (512); a
+profile with 0 there (the T5 S3, which has the same charger) is left alone. The
+vendor's last call, `enableMeasure()` (continuous ADC), is not made: it sets no
+charging, and the ADC would keep converting in sleep. The vendor also re-applies
+the profile every 5 s on USB when not charging (`:356-387`); this SDK applies it
+once per boot. The register encodings are XPowersLib's; no BQ25896 datasheet is on
+disk to check them or the power-on values (2048 mA, 40 s watchdog) against.
+`enterShipMode()` (REG09 BATFET_DIS) works for this charger.
 
 ## SD card
 
 SPI on the shared bus: SCK36, MISO47, MOSI33, CS48, no card rail, **4 MHz** (the
 Arduino SD library default the vendor mounts with, `factory.ino:394`; SD.h
-`frequency = 4000000`). Sleep holds CS HIGH (`holdCsInSleep`). `SDCardManager`
-drives the panel CS high before it mounts; `BoardTDeckPro::begin()` has already
-parked LoRa CS and RST.
+`frequency = 4000000`). The owner's card also mounted at 20 MHz in a plain Arduino
+sketch; 4 MHz is kept as the conservative clock. Sleep holds CS HIGH
+(`holdCsInSleep`).
 
-The vendor's order before the first card command (`factory.ino:518-656`): rails
-up (LoRa among them), then LoRa CS, LoRa RST, SD CS and EPD CS all HIGH, then
-`Wire`, then `SPI.begin(36, 47, 33)`, then the panel's first init, the radio's
-init, the keyboard and the charger, and only then `SD.begin(48)`. This SDK follows
-it up to the probe; a consumer that mounts the card before the panel's first
-refresh (CrossPoint does) differs in one step. On the owner's unit a plain Arduino
-test got no answer to CMD0, with the chip selects high and the LoRa rail low or
-high, at 20 and 4 MHz; it may be a badly seated card, and it is the first thing to
-check at the bench.
+**Order, measured.** On the owner's V1.0 a plain Arduino sketch mounted the card
+(32 GB SDHC, FAT32) at 20 MHz with chip selects 34, 3 and 48 driven HIGH first,
+the LoRa rail (GPIO46) left LOW, and no panel initialization before it (an earlier
+"no answer" was a badly seated card). So the card needs neither the panel's first
+refresh nor a powered radio: what matters is that every chip select on the bus is
+HIGH before the first transfer. The order here, tested on the host
+(`test/host/test_board.cpp`, `testBootV10`):
+
+1. `BoardTDeckPro::begin()`: EPD CS (34) and SD CS (48) HIGH, before anything
+   else, I²C included;
+2. the revision probe over I²C;
+3. LoRa rail (46) on, then LoRa CS (3) and LoRa RST (4) HIGH;
+4. the consumer mounts the card (CrossPoint: `Storage.begin()` after
+   `HalGPIO::begin()`), then brings the panel up. `SDCardManager` drives the panel
+   CS HIGH again before it mounts.
 
 ## Rails, chip selects and sleep
 
@@ -210,13 +258,17 @@ check at the bench.
    answer with the rails off).
 4. On V1.0: modem (41), GPS (39) and gyro (38) rails, motor (2) and keyboard light
    (42) LOW. LoRa rail (46) HIGH, as the vendor factory firmware and Launcher keep
-   it, so the radio sharing the bus is powered and its MISO idles. GPIO40 (modem
-   PWRKEY) is left alone: the audio variant has no modem.
-5. LoRa CS (3) and RST (4) HIGH.
+   it, so the radio sharing the bus is powered (its standby draw is the cost).
+   GPIO40 (modem PWRKEY) is left alone: the audio variant has no modem.
+5. LoRa CS (3) and RST (4) HIGH, into the powered radio.
+
+On another revision none of steps 4 and 5 runs: the radio's rail is not this
+build's to know (the V1.1 leaves GPIO46 at its strap pull-down, the Max's expander
+floats its enable high), so LoRa CS and RST are not driven at all.
 
 `-DFREEINK_TDECK_PRO_LORA_RAIL_AWAKE=0` turns the LoRa rail off while awake and
-parks its CS and RST LOW instead; a bench setting for the SD bring-up, not a tested
-mode.
+leaves its CS and RST undriven instead; the card does not need the radio powered
+(see SD card above), but this mode has not run on a unit.
 
 The profile's `power` latches and `sd.powerEnable` stay unassigned:
 `holdPowerRails()` runs before any probe, and these pins mean different things on
@@ -227,9 +279,9 @@ Before deep sleep, in this order:
 1. the display's `deepSleep()` (power off only on V1.0),
 2. `InputManager::prepareForDeepSleep()` (touch `D1 05`),
 3. `BoardTDeckPro::prepareForSleep()`: empties the keyboard FIFO so its INT line is
-   released, holds the modem, LoRa, GPS and gyro rails, the motor and the keyboard
-   light LOW, LoRa CS and RST LOW (their rail is off; never HIGH into an unpowered
-   chip) and EPD CS HIGH (the panel stays powered),
+   released, turns the keyboard light off, holds the modem, LoRa, GPS and gyro
+   rails and the keyboard light LOW and EPD CS HIGH (the panel stays powered), and
+   releases the motor, LoRa CS and LoRa RST (undriven),
 4. `PowerManager::powerDownRailsForSleep()` (SD CS held HIGH),
 5. `PowerManager::armWakeOnPins(BoardTDeckPro::WAKE_PIN_MASK, true)`: BOOT (GPIO0)
    and the keyboard INT (GPIO15), both RTC pins, ext1 any-low. For BOOT-only wake
@@ -239,6 +291,18 @@ Before deep sleep, in this order:
 Touch does not wake the board: the controller is in deep sleep. The vendor wakes
 on BOOT only (`ui_deckpro.cpp:2843-2866`).
 
+**Holds and the next firmware.** Under Launcher, a deep-sleep wake boots Launcher
+first, and Launcher may start another app; neither calls `gpio_hold_dis()`. On the
+S3 a digital pad's hold (GPIO22 and up) lasts through deep sleep only and ends at
+the wake reset (ESP-IDF 5.5 `gpio_hold_en()` notes), while an RTC pad's hold
+(GPIO0-21) outlasts the wake. So every pin this board holds is a digital pad (41,
+46, 39, 38, 42, 34, and SD CS 48 from `PowerManager`), and the RTC pads it would
+have held are released instead: the motor (2) has a 100 kΩ pull-down on its
+driver transistor's base (schematic Q4, R40), and LoRa CS (3) and RST (4) sit
+next to a radio whose rail is held off. BOOT (0) is the ext1 wake pin, whose hold
+ESP-IDF's startup releases in any app. Whether a held digital pad really comes
+back unheld after the wake is from the ESP-IDF documentation, not measured.
+
 ## Build
 
 ```ini
@@ -246,7 +310,7 @@ on BOOT only (`ui_deckpro.cpp:2843-2866`).
 extends = base
 board = esp32-s3-devkitc1-n16r2
 board_build.mcu = esp32s3
-board_build.arduino.memory_type = dio_qspi
+board_build.arduino.memory_type = qio_qspi
 build_flags =
   ${base.build_flags}
   -DFREEINK_DEVICE_TDECK_PRO_V10=1
@@ -258,26 +322,23 @@ lib_deps =
   PowerManager=symlink://freeink-sdk/libs/hardware/PowerManager
 ```
 
-The module has 8 MB of quad (QSPI) PSRAM: `qio_qspi` in the vendor's board JSON,
-`dio_qspi` here to match the DIO flash mode in `[base]`. The CST328 driver logs
-through the consumer's `Logging.h` (`LOG_ERR`, `LOG_INF`), as the Picco and EEGO
-drivers do.
+The module has 8 MB of quad (QSPI) PSRAM, detected on the owner's V1.0 with
+`memory_type = qio_qspi` (as in the vendor's board JSON). The flash header keeps
+`[base]`'s DIO mode, the combination the shipped Murphy firmware runs with
+`qio_opi`. The CST328 driver logs through the consumer's `Logging.h` (`LOG_ERR`,
+`LOG_INF`), as the Picco and EEGO drivers do.
 
 ## Bring-up order with a device
 
 Each step is unproven until it has been done on a V1.0:
 
 1. **Revision.** Boot log: the probe result (0x20, 0x5A, 0x23) and no mismatch text.
-2. **Display, card removed.** One full refresh, upright and not mirrored; about 3 s
-   for Full/Half and under 1 s for Fast. Stripes in the bottom rows mean the OTP
+2. **Display.** One full refresh, upright and not mirrored, no horizontal lines;
+   about 3 s for Full/Half (`GDEQ031_DRF` in the log) and under 1 s for Fast,
+   with page turns that change the page. Stripes in the bottom rows mean the OTP
    resolution is not 240×320: rebuild with `FREEINK_UC8253_GDEQ031_WRITE_TRES=1`.
-   The first refresh after a soft reset must not swap old and new planes (the
-   Murphy panel does that without a hardware reset).
-3. **SD card.** First confirm the card with the vendor factory firmware. Then the
-   mount log, no "card did not respond", and a book opened while the panel
-   refreshes. If it fails: mount after the panel's first refresh (vendor order),
-   then try `FREEINK_TDECK_PRO_LORA_RAIL_AWAKE=0`. Raise the clock only after it
-   works.
+3. **SD card.** The mount log, no "card did not respond", and a book opened while
+   the panel refreshes.
 4. **Keyboard.** INT15 goes low on a key; every key types what the table above
    says, in each layer; row 3 (Shift, Opt, Space, Sym) is where it is printed.
    Navigation keys move through lists.
@@ -285,8 +346,8 @@ Each step is unproven until it has been done on a V1.0:
    finger is; a 2 s hold gives one press and one release; a swipe from the left
    edge goes back. Whether the controller sends lift reports and keeps INT low or
    pulses it during a contact decides how often the 120 ms timer fires.
-6. **Battery.** Plausible voltage and charge; on USB, the charge state and whether
-   the BQ25896 at its power-on settings charges at a sensible current.
+6. **Battery.** Plausible voltage and charge; on USB, the charge state, and a
+   charge current near 512 mA (the gauge's average current), not 2 A.
 7. **Sleep and wake.** BOOT sleeps and wakes; the first frame after wake is clean;
    a key wakes the board (if armed); touch works after wake; sleep current.
 8. **PSRAM.** The boot log reports 8 MB.
@@ -295,5 +356,4 @@ Each step is unproven until it has been done on a V1.0:
 
 V1.1 and Max profiles, the CST3530 touch controller and the XL9555 expander; the
 PCM5102A audio variant (I²S 7/8/9), PDM microphone, LoRa, GPS, modem, gyroscope,
-light sensor and vibration motor; BQ25896 charge configuration; keyboard light;
-touch wake from deep sleep.
+light sensor and vibration motor; touch wake from deep sleep.

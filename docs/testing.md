@@ -84,9 +84,12 @@ selects and holds released after a sleep) and V1.1 and Max (no revision pin
 driven, touch disabled, mismatch text). Checks the event decode against the
 vendor's formula for all 40 keys, every key of the three layers against an
 independent copy of Launcher's map, navigation buttons for held keys and for
-taps shorter than one poll, INT gating with the safety poll, text entry with
-Shift, Sym, caps lock and Alt+Backspace, the queue limit, and the pre-sleep
-holds. The physical key layout, INT behavior and wake on the keyboard need a
+taps shorter than one poll (with updates close together and far apart), INT
+gating with the safety poll, text entry with Shift, Sym, caps lock and
+Alt+Backspace, the queue limit, the keyboard light, the boot order on the shared
+bus (panel and card chip selects HIGH before I²C, radio CS and RST HIGH only after
+its rail; on another revision the radio pins untouched), and the pre-sleep holds
+(no RTC pad left held). The physical key layout, INT behavior and wake on the keyboard need a
 device.
 
 ## Battery gauge
@@ -103,6 +106,11 @@ sealed, and the next start must finish the load. It also compiles the EEGO A4
 profile against a model CW2015: the battery-profile check and upload sequence,
 the voltage and percentage conversion, and the ADC fallback when no gauge
 answers.
+
+It also compiles the T-Deck Pro V1.0 profile against a model BQ25896 and checks
+the vendor factory charge profile (register reset, watchdog off, 1000 mA input,
+4208 mV, 512 mA fast charge, 128 mA precharge and termination) field by field and
+in the vendor's order, and the T5 S3 profile (the same charger) leaving it alone.
 
 The battery suite also covers Picco's SGM41562 status as a single register
 snapshot, three-conversion ADC median, charging endpoint and completion state,
