@@ -38,8 +38,17 @@ sh libs/hardware/InputManager/test/host/run_metalioplus_touch.sh
 sh libs/hardware/InputManager/test/host/run_buffered_touch.sh
 sh libs/hardware/InputManager/test/host/run_papermono.sh
 sh libs/hardware/InputManager/test/host/run_murphy_touch.sh
+sh libs/hardware/InputManager/test/host/run_tdeckpro_touch.sh
 sh libs/hardware/HapticManager/test/host/run.sh
 ```
+
+The T-Deck Pro touch suite runs the CST328 driver against a model controller fed
+reports in the vendor's format (hyn_cst3xx.c): the info-block probe and the
+resolution it reports, press, move and lift reports, key-only, empty and
+unmarked reports and failed reads (each still acknowledged), the INT edge latch
+and level gating, the release timer, the mount transform at the four corners,
+the scaled swipe minimum and the deep-sleep command. Real report timing, INT
+behavior and the panel's orientation still need a device.
 
 The Paper Mono input suite disables touch and models PMIC click reports. It checks
 that delayed polling does not lengthen clicks and that two-button Power chords
@@ -62,6 +71,23 @@ Needs Pillow, `cjpeg` and `djpeg`. Decodes generated progressive JPEGs (4:2:0,
 with `djpeg -grayscale`; also checks that baseline files are refused and that
 a truncated stream decodes without failing. Set `PJ_EXTRA_JPEGS` to a
 colon-separated list of files to check real-world images too.
+
+## LilyGo T-Deck Pro board support
+
+```sh
+sh libs/hardware/BoardTDeckPro/test/host/run.sh
+```
+
+Compiles `BoardTDeckPro` with the real T-Deck Pro V1.0 profile against a GPIO
+model with pad holds and a TCA8418 model. Runs three boots: V1.0 (rails, chip
+selects and holds released after a sleep) and V1.1 and Max (no revision pin
+driven, touch disabled, mismatch text). Checks the event decode against the
+vendor's formula for all 40 keys, every key of the three layers against an
+independent copy of Launcher's map, navigation buttons for held keys and for
+taps shorter than one poll, INT gating with the safety poll, text entry with
+Shift, Sym, caps lock and Alt+Backspace, the queue limit, and the pre-sleep
+holds. The physical key layout, INT behavior and wake on the keyboard need a
+device.
 
 ## Battery gauge
 
@@ -160,6 +186,7 @@ python3 libs/display/FreeInkDisplay/test/host/run_pro.py
 python3 libs/display/FreeInkDisplay/test/host/run_uc8279.py
 python3 libs/display/FreeInkDisplay/test/host/run_uc8279c_a4.py
 python3 libs/display/FreeInkDisplay/test/host/run_uc8253_power.py
+python3 libs/display/FreeInkDisplay/test/host/run_uc8253_gdeq031.py
 python3 libs/display/FreeInkDisplay/test/host/run_picco.py
 python3 libs/display/FreeInkDisplay/test/host/run_e1001.py
 ```
@@ -172,6 +199,13 @@ SSD1677/SSD2677 drivers as a Picco and as a Sticky, including each board's
 bit-banged panel probe. The checks cover transfer
 sequences, grayscale uploads, refresh lifecycle, and power-state behavior for
 the drivers included in each harness.
+
+The GDEQ031T10 suite (LilyGo T-Deck Pro) checks the soft-reset init, the Full,
+Half and Fast sequences, that the driver never promotes a fast refresh and that
+a clearing refresh after fast ones carries no forced temperature, deep sleep on
+a board without a reset line (power off only) and with one, and the rotation of
+the 320x240 framebuffer into the 240x320 controller RAM pixel by pixel. It runs
+twice, the second time with the explicit-resolution bench option.
 
 For the board-profile and display-probe regression test, follow the
 [XteinkDetect host instructions](../libs/hardware/XteinkDetect/test/host/README.md).

@@ -132,6 +132,7 @@ so the SD manager itself stays device-agnostic.
 | **[Silkscreen](https://github.com/iandchasse/silkscreen-pcb)** (formerly de-link) | ESP32-S3 | SSD1677 | 800×480 | B/W + grayscale, PWM frontlight, native 4-bit SDMMC SD |
 | **M5Stack PaperColor** | ESP32-S3 | ED2208 | 400×600 Spectra-6 color | native interrupted-refresh driver, optional M5GFX backend, built-in speaker (ES8311 codec + AW8737A amp), 2x RGB LEDs |
 | **Murphy M3** | ESP32-S3 | UC8253 | 240×416 | B/W (90°-rotated framebuffer, full/fast LUTs), CHSC6x touch, PWM frontlight, native 4-bit SDMMC SD |
+| **LilyGo T-Deck Pro V1.0** | ESP32-S3 | UC8253 (GDEQ031T10, OTP waveforms) | 3.1" 240×320 B/W | B/W (90°-rotated 320×240 framebuffer, full/fast), CST328 touch, TCA8418 keyboard (navigation buttons and text, `BoardTDeckPro`), BQ27220/BQ25896 I²C battery, SPI MicroSD shared with the panel and LoRa; one profile per hardware revision, V1.1 and Max not yet; [support notes](docs/lilygo-tdeck-pro-support.md), not yet run on a device |
 | **LilyGo T5 S3** | ESP32-S3 | ED047TC1 (raw parallel) | 960×540 16-gray | LovyanGFX EPD driver with 16-gray, GT911 touch, PWM backlight, BQ27220/BQ25896 I²C battery |
 | **M5Paper v1.1** | ESP32 (classic) | IT8951E | 540×960 16-gray ED047TC1 | hand-rolled IT8951 driver (own SPI, 1bpp→4bpp load, GC16/DU/DU4 modes, auto rotation onto the portrait panel), GT911 touch, GPIO35 ADC battery |
 | **Sticky** | ESP32-S3 | SSD1677 or SSD2677 | 3.97" 800×480 B/W | reuses the SSD1677 driver (X4-class); newer units carry an SSD2677, detected at boot (CMD 0x70) and driven by the SSD2677 driver with OTP waveforms, GT911 touch, PDM microphone (Microphone lib), BQ27220 I²C battery gauge, PCF8563 RTC + SHT40 temp/humidity + LSM6DS3TR-C IMU (Rtc / EnvironmentSensor / Imu libs), SPI MicroSD (shares the display bus), LEDC buzzer (Buzzer lib); orientation/SD-sharing pending hardware validation |
@@ -158,7 +159,7 @@ profile. In builds without an Xteink profile the helpers compile to no-ops that
 return false without touching any pins, so an unconditional call is safe on
 every device. Devices on a different MCU build their own binary, selected with a
 `-DFREEINK_DEVICE_*` flag. A build targets exactly one of the five MCU families — ESP32-C3 (X3/X4),
-ESP32-C61 (OnePage), ESP32-S3 (Silkscreen/PaperColor/Murphy/LilyGo/Sticky/X4 Pro/Paper Mono/PaperS3/Waveshare 3.97/E1001), classic ESP32 (M5Paper),
+ESP32-C61 (OnePage), ESP32-S3 (Silkscreen/PaperColor/Murphy/LilyGo/T-Deck Pro/Sticky/X4 Pro/Paper Mono/PaperS3/Waveshare 3.97/E1001), classic ESP32 (M5Paper),
 or ESP32-S31 (Metalio E-Ink4-Plus);
 `BoardConfig` rejects mixing families at compile time.
 
@@ -297,13 +298,15 @@ Notable behaviors on this board:
   are batched in host RAM alongside the framebuffer, so the build needs
   `-DBOARD_HAS_PSRAM`.
 
-**Capacitive touch** (gated by `FREEINK_CAP_TOUCH`) covers seven controllers:
+**Capacitive touch** (gated by `FREEINK_CAP_TOUCH`) covers eight controllers:
 **CHSC6x** (Murphy M3; polled over I²C, gated on the frame's touch bit), **GT911** (LilyGo T5 S3, M5Paper v1.1, PaperS3,
 Sticky and X4 Pro; polled, raw register reads plus the reset/address dance, including
 the capacitive home key), the **FT5x06 family** (Paper Mono's FT6336; polled point
 reads gated on the active-low IRQ line), **FT6336U** (Murphy M4; Metalio E-Ink4-Plus, two contacts and bezel keys through the CST816S poll path), **GSLX680** (EEGO A4,
 firmware uploaded at boot), **CST816S** (Metalio E-Ink 4, with cover keys) and
-**Parade TMA525C** (Onyx Picco, PIP protocol; stable contact IDs and multi-touch when GET_SYSINFO confirms at least two contacts). A build compiles only the drivers its
+**Parade TMA525C** (Onyx Picco, PIP protocol; stable contact IDs and multi-touch when GET_SYSINFO confirms at least two contacts) and
+**Hynitron CST328** (LilyGo T-Deck Pro V1.0; single contact, reads on the INT edge latch or a low INT, every report
+acknowledged, resolution read from the controller at boot). A build compiles only the drivers its
 selected devices use (`FREEINK_TOUCH_<CONTROLLER>`, each overridable with `-D`). The
 InputManager exposes `hasTouch/isTouchPressed/wasTouchPressed/wasTouchReleased/getTouchPoint`.
 It delivers coordinates in raw panel orientation, and the app owns display-orientation
@@ -345,6 +348,7 @@ MCU (a C3-vs-S3 mix is a compile error):
 | `-DFREEINK_DEVICE_M5` | M5 PaperColor (S3, ED2208 + color) |
 | `-DFREEINK_DEVICE_MURPHY` | Murphy M3 (S3, UC8253 + touch + frontlight + SDMMC) |
 | `-DFREEINK_DEVICE_LILYGO` | LilyGo T5 S3 (S3, ED047TC1 raw-parallel EPD via LovyanGFX) |
+| `-DFREEINK_DEVICE_TDECK_PRO_V10` | LilyGo T-Deck Pro hardware V1.0 (S3, UC8253 GDEQ031T10 + CST328 touch + TCA8418 keyboard via `BoardTDeckPro`) |
 | `-DFREEINK_DEVICE_STICKY` | Sticky (S3, SSD1677 or SSD2677 800×480 + GT911 touch + PDM mic) |
 | `-DFREEINK_DEVICE_X4PRO` | Xteink X4 Pro (S3, SSD1677/UC8179/UC8279 auto-detect + GT911 touch + SDMMC) |
 | `-DFREEINK_DEVICE_X4CLASSIC` | Xteink X4 Classic / X4C (S3, SSD1677/UC8179/UC8279 auto-detect, buttons-only — no touch/frontlight, + SDMMC) |
@@ -381,7 +385,7 @@ tight. Each defaults on when an included device needs it; force with `=0`/`=1`:
 |---|---|
 | `-DFREEINK_DISPLAY_FLIPPED` (or `-DFLIPPED`) | back-compat alias for `BoardProfile.orientation = MIRROR_Y` on SSD1677 |
 | `-DFREEINK_SD_SDMMC=1` | use the native SDMMC backend — 4-bit or 1-bit per profile (needs `-DUSE_BLOCK_DEVICE_INTERFACE=1`); auto-on for Silkscreen, X4 Pro, X4 Classic, Paper Mono, and Murphy M3 |
-| `-DFREEINK_BATTERY_I2C_GAUGE=1` | compile the I²C fuel-gauge backend (BQ27220/BQ25896); auto-on for X3, LilyGo, and Sticky. Gauge-vs-ADC is then runtime per profile, so X3 (gauge) + X4 (ADC) coexist in one binary |
+| `-DFREEINK_BATTERY_I2C_GAUGE=1` | compile the I²C fuel-gauge backend (BQ27220/BQ25896); auto-on for X3, LilyGo, T-Deck Pro, and Sticky. Gauge-vs-ADC is then runtime per profile, so X3 (gauge) + X4 (ADC) coexist in one binary |
 | `-DFREEINK_USB_PRESENCE_AS_CHARGING=1` | on a board with no charge-status pin, `BatteryMonitor::isCharging()` reports whether a USB host is attached (`freeink::usbHostPresent()`, from the USB-Serial/JTAG frame counter). A charger that is not a USB host reads as not charging; auto-on for Murphy M3 |
 | `-DEINK_DISPLAY_SINGLE_BUFFER_MODE=1` | single framebuffer (uses controller RAM as previous frame) |
 | `-DFREEINK_FB_PSRAM=1` | place the facade framebuffer(s) in PSRAM heap (`MALLOC_CAP_SPIRAM`, allocated in `begin()`) instead of static DRAM `.bss`; auto-on for M5Paper and Paper Mono, off everywhere else |
@@ -883,6 +887,7 @@ libs/
   hardware/FrontlightManager/  PWM frontlight (LEDC or PMIC-PWM)
   hardware/LedManager/      RGB LEDs (M5 PaperColor addressable, Paper Mono discrete)
   hardware/AudioManager/    I2S codec WAV playback (Murphy, M5 PaperColor)
+  hardware/BoardTDeckPro/   LilyGo T-Deck Pro: revision check, pin parking, TCA8418 keyboard, sleep hook
   network/SecureNet/        wolfSSL TLS 1.3 client + HTTP shim (opt-in)
 ```
 
