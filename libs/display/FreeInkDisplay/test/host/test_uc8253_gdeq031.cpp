@@ -1,5 +1,8 @@
-// GDEQ031T10 UC8253 driver (LilyGo T-Deck Pro): command sequences, the rotation
-// into controller RAM, and sleep on a board without a reset line.
+// GDEQ031T10 UC8253 driver (LilyGo T-Deck Pro): the refresh sequence measured
+// on the owner's V1.0 (DATA-Deck 8b2b97c, confirmed on the glass), command by
+// command with the BUSY waits in place; the old plane carrying what is on the
+// glass; the rotation into controller RAM; and sleep on a board without a reset
+// line.
 #include <BoardConfig.h>
 
 #include <cassert>
@@ -26,12 +29,21 @@ struct Frame {
   const uint8_t* data() const { return bytes.data(); }
 };
 
-using Seq = std::vector<std::pair<uint8_t, std::vector<uint8_t>>>;
+// A command with its payload (planes elided, checked separately), or a BUSY wait.
+constexpr int WAIT = -1;
+using Step = std::pair<int, std::vector<uint8_t>>;
+using Seq = std::vector<Step>;
 
-// Commands with their payloads, plane payloads elided (checked separately).
 Seq sequence(const EpdBus& bus) {
   Seq out;
-  for (const auto& w : bus.writes) {
+  size_t wait = 0;
+  for (size_t i = 0; i <= bus.writes.size(); i++) {
+    while (wait < bus.busyWaitWriteCounts.size() && bus.busyWaitWriteCounts[wait] == i) {
+      out.push_back({WAIT, {}});
+      wait++;
+    }
+    if (i == bus.writes.size()) break;
+    const auto& w = bus.writes[i];
     if (w.command == 0x10 || w.command == 0x13) {
       assert(w.bytes.size() == static_cast<size_t>(CTRL_WB) * CTRL_H);
       assert(w.transactions == 1);  // one CS-low burst per plane
@@ -43,16 +55,35 @@ Seq sequence(const EpdBus& bus) {
   return out;
 }
 
-Seq init() {
-  Seq s = {{0x00, {0x1E, 0x0D}}, {0x00, {0x1F, 0x0D}}};
-  if (TRES) s.push_back({0x61, {0xF0, 0x01, 0x40}});
-  return s;
-}
-
 Seq concat(Seq a, const Seq& b) {
   a.insert(a.end(), b.begin(), b.end());
   return a;
 }
+
+// Soft reset, wait; panel setting; (TRES); power on, wait.
+Seq head() {
+  Seq s = {{0x00, {0x1E, 0x0D}}, {WAIT, {}}, {0x00, {0x1F, 0x0D}}};
+  if (TRES) s.push_back({0x61, {0xF0, 0x01, 0x40}});
+  s.push_back({0x04, {}});
+  s.push_back({WAIT, {}});
+  return s;
+}
+// Normal (temperature-compensated) refresh: no waveform registers.
+const Seq NORMAL_TAIL = {{0x10, {}}, {0x13, {}}, {0x12, {}}, {WAIT, {}}, {0x02, {}}, {WAIT, {}}};
+// Partial: fixed temperature, the partial waveform, partial mode over the whole
+// panel (x 0..239, y 0..319), planes, refresh, 0x92 only after BUSY, power off.
+const Seq PARTIAL_TAIL = {{0xE0, {0x02}},
+                          {0xE5, {0x79}},
+                          {0x50, {0xD7}},
+                          {0x91, {}},
+                          {0x90, {0x00, 0xEF, 0x00, 0x00, 0x01, 0x3F, 0x01}},
+                          {0x10, {}},
+                          {0x13, {}},
+                          {0x12, {}},
+                          {WAIT, {}},
+                          {0x92, {}},
+                          {0x02, {}},
+                          {WAIT, {}}};
 
 const std::vector<uint8_t>& plane(const EpdBus& bus, uint8_t command) {
   for (auto it = bus.writes.rbegin(); it != bus.writes.rend(); ++it) {
@@ -67,15 +98,19 @@ bool ramBit(const std::vector<uint8_t>& ram, uint16_t cx, uint16_t cy) {
   return (ram[static_cast<size_t>(cy) * CTRL_WB + (cx >> 3)] >> (7 - (cx & 7))) & 1;
 }
 
-const Seq FULL_TAIL = {{0x10, {}}, {0x13, {}}, {0x50, {0x97}}, {0x04, {}}, {0x12, {}}};
-const Seq FAST_TAIL = {{0x10, {}}, {0x13, {}}, {0xE0, {0x02}}, {0xE5, {0x79}}, {0x50, {0xD7}}, {0x04, {}}, {0x12, {}}};
+bool allWhite(const std::vector<uint8_t>& ram) {
+  for (uint8_t b : ram) {
+    if (b != 0xFF) return false;
+  }
+  return true;
+}
 
 void testIdentityAndBus() {
   Uc8253Gdeq031Driver driver;
   assert(!std::strcmp(driver.controllerName(), "UC8253"));
   const PanelGeometry g = driver.geometry();
   assert(g.width == 320 && g.height == 240 && g.widthBytes == 40 && g.bufferSize == 9600);
-  assert(driver.spiHz() == 2000000);  // profile 0 -> vendor 2 MHz
+  assert(driver.spiHz() == 2000000);  // profile 0 -> the measured 2 MHz
   BoardConfig::ACTIVE.displaySpiHz = 1000000;
   assert(driver.spiHz() == 1000000);
   BoardConfig::ACTIVE.displaySpiHz = 0;
@@ -84,44 +119,53 @@ void testIdentityAndBus() {
   assert(!driver.grayscaleCapabilities().supported());
 }
 
-void testInitFullHalfFast() {
+// Every mode, in the measured order. The old plane is what the previous refresh
+// put on the glass, whatever the host passes as prev (CrossPoint passes nullptr
+// in single-buffer mode), and white before the first refresh.
+void testMeasuredSequence() {
   unsigned resets = 0;
   EpdBus bus;
   bus.onReset = [&] { ++resets; };
   Uc8253Gdeq031Driver driver;
   driver.begin(bus);
-  assert(sequence(bus) == init());  // soft reset only: V1.0 has no reset line
+  assert(bus.writes.empty());  // V1.0: nothing until the first refresh
 
-  Frame page, prev;
-  page.black(10, 20);
-  prev.black(30, 40);
-  for (RefreshMode mode : {RefreshMode::Full, RefreshMode::Half}) {
-    bus.clear();
-    driver.display(bus, page.data(), prev.data(), mode, false);
-    assert(sequence(bus) == concat(init(), FULL_TAIL));  // OTP waveform, temperature not forced
-    assert(plane(bus, 0x10) == plane(bus, 0x13));        // both planes carry the new page
-    assert(bus.waits == 2);                               // PON, DRF; the panel stays powered
-  }
+  Frame a, b, c;
+  a.black(10, 20);
+  b.black(30, 40);
+  c.black(50, 60);
+
+  const unsigned long us0 = fakeDelayUs;
+  driver.display(bus, a.data(), nullptr, RefreshMode::Full, false);
+  assert(sequence(bus) == concat(head(), NORMAL_TAIL));
+  assert(fakeDelayUs - us0 >= 300);       // >= 300 us between 0x12 and the BUSY read
+  assert(allWhite(plane(bus, 0x10)));     // power-up: taken as white
+  assert(!ramBit(plane(bus, 0x13), FB_H - 1 - 20, 10));
+
   bus.clear();
-  driver.display(bus, page.data(), prev.data(), RefreshMode::Fast, true);
-  assert(sequence(bus) == concat(concat(init(), FAST_TAIL), Seq{{0x02, {}}}));
-  assert(bus.waits == 3);
+  driver.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
+  assert(sequence(bus) == concat(head(), PARTIAL_TAIL));
   assert(plane(bus, 0x10) != plane(bus, 0x13));
-  assert(!ramBit(plane(bus, 0x10), FB_H - 1 - 40, 30) && ramBit(plane(bus, 0x10), FB_H - 1 - 20, 10));  // old = prev
-  assert(!ramBit(plane(bus, 0x13), FB_H - 1 - 20, 10) && ramBit(plane(bus, 0x13), FB_H - 1 - 40, 30));  // new = page
+  assert(!ramBit(plane(bus, 0x10), FB_H - 1 - 20, 10) && ramBit(plane(bus, 0x10), FB_H - 1 - 40, 30));  // old = a
+  assert(!ramBit(plane(bus, 0x13), FB_H - 1 - 40, 30) && ramBit(plane(bus, 0x13), FB_H - 1 - 20, 10));  // new = b
 
-  // Single-buffer host: no previous frame, both planes new.
+  // A host prev that disagrees with the glass is ignored: the old plane is b.
   bus.clear();
-  driver.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
-  assert(sequence(bus) == concat(init(), FAST_TAIL));
+  driver.display(bus, c.data(), a.data(), RefreshMode::Half, true);
+  assert(sequence(bus) == concat(head(), NORMAL_TAIL));
+  assert(!ramBit(plane(bus, 0x10), FB_H - 1 - 40, 30) && ramBit(plane(bus, 0x10), FB_H - 1 - 20, 10));
+
+  // The same page again: old == new, and the panel is still powered on first.
+  bus.clear();
+  driver.display(bus, c.data(), nullptr, RefreshMode::Fast, false);
+  assert(sequence(bus) == concat(head(), PARTIAL_TAIL));
   assert(plane(bus, 0x10) == plane(bus, 0x13));
   assert(resets == 0);
 }
 
-// The host owns the ghost-clear cadence (CrossPoint's every-N-pages Half refresh):
-// the driver never promotes a fast refresh on its own, and the clearing refresh
-// that follows a run of fast ones starts from a soft reset, which drops the
-// forced temperature, and writes no forced temperature of its own.
+// The host owns the ghost-clear cadence (CrossPoint's every-N-pages Half
+// refresh): the driver never promotes a fast refresh, and the clearing refresh
+// after a run of fast ones starts from a soft reset with no waveform registers.
 void testGhostClearCadence() {
   EpdBus bus;
   Uc8253Gdeq031Driver driver;
@@ -130,12 +174,12 @@ void testGhostClearCadence() {
   b.black(100, 100);
   for (int i = 0; i < 30; i++) {
     bus.clear();
-    driver.display(bus, (i & 1 ? a : b).data(), (i & 1 ? b : a).data(), RefreshMode::Fast, false);
-    assert(sequence(bus) == concat(init(), FAST_TAIL));
+    driver.display(bus, (i & 1 ? a : b).data(), nullptr, RefreshMode::Fast, false);
+    assert(sequence(bus) == concat(head(), PARTIAL_TAIL));
   }
   bus.clear();
-  driver.display(bus, a.data(), b.data(), RefreshMode::Half, false);
-  assert(sequence(bus) == concat(init(), FULL_TAIL));
+  driver.display(bus, a.data(), nullptr, RefreshMode::Half, false);
+  assert(sequence(bus) == concat(head(), NORMAL_TAIL));
 }
 
 void testSleepWithoutResetLine() {
@@ -148,13 +192,9 @@ void testSleepWithoutResetLine() {
   driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
   bus.clear();
   driver.deepSleep(bus);
-  assert(sequence(bus) == (Seq{{0x02, {}}}));  // power off; no 07 A5, nothing could wake it
-  bus.clear();
-  driver.deepSleep(bus);  // already off: nothing to send
-  assert(bus.writes.empty());
-  bus.clear();
+  assert(bus.writes.empty());  // already powered off; no 07 A5, nothing could wake it
   driver.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
-  assert(sequence(bus) == concat(init(), FAST_TAIL));  // the soft reset still reaches it
+  assert(sequence(bus) == concat(head(), PARTIAL_TAIL));  // the soft reset still reaches it
   assert(resets == 0);
 }
 
@@ -166,21 +206,23 @@ void testSleepWithResetLine() {
   bus.onReset = [&] { ++resets; };
   Uc8253Gdeq031Driver driver;
   driver.begin(bus);
-  assert(resets == 1);
-  const Seq full = init();
-  const Seq afterReset(full.begin() + 1, full.end());  // no soft reset after a hardware one
-  assert(sequence(bus) == afterReset);
   Frame page;
+  driver.display(bus, page.data(), nullptr, RefreshMode::Fast, true);
+  assert(resets == 1);  // the first refresh starts from the reset line
+  const Seq soft = head();
+  const Seq afterReset = concat(Seq{{WAIT, {}}}, Seq(soft.begin() + 2, soft.end()));
+  assert(sequence(bus) == concat(afterReset, PARTIAL_TAIL));
   bus.clear();
   driver.display(bus, page.data(), nullptr, RefreshMode::Fast, true);
-  assert(resets == 1);  // refreshes soft-reset
+  assert(resets == 1);  // later refreshes soft-reset
+  assert(sequence(bus) == concat(head(), PARTIAL_TAIL));
   bus.clear();
   driver.deepSleep(bus);
-  assert(sequence(bus) == (Seq{{0x07, {0xA5}}}));  // already powered off by turnOff
+  assert(sequence(bus) == (Seq{{0x07, {0xA5}}}));
   bus.clear();
   driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
   assert(resets == 2);
-  assert(sequence(bus) == concat(afterReset, FULL_TAIL));
+  assert(sequence(bus) == concat(afterReset, NORMAL_TAIL));
   BoardConfig::ACTIVE.display.rst = -1;
 }
 
@@ -206,8 +248,8 @@ void testRotationIsPixelExact() {
   }
   // The corners by name, as the panel shows them in its native portrait frame.
   Frame corners;
-  corners.black(0, 0);                 // framebuffer top-left
-  corners.black(FB_W - 1, FB_H - 1);   // framebuffer bottom-right
+  corners.black(0, 0);                // framebuffer top-left
+  corners.black(FB_W - 1, FB_H - 1);  // framebuffer bottom-right
   EpdBus bus;
   Uc8253Gdeq031Driver driver;
   driver.display(bus, corners.data(), nullptr, RefreshMode::Full, false);
@@ -228,12 +270,13 @@ void testGrayDoesNothing() {
 
 int main() {
   testIdentityAndBus();
-  testInitFullHalfFast();
+  testMeasuredSequence();
   testGhostClearCadence();
   testSleepWithoutResetLine();
   testSleepWithResetLine();
   testRotationIsPixelExact();
   testGrayDoesNothing();
-  std::cout << "PASS: UC8253 GDEQ031T10 init, full/half/fast, ghost-clear cadence, sleep without reset, rotation"
+  std::cout << "PASS: UC8253 GDEQ031T10 measured refresh sequence (normal/partial), old plane = glass, "
+               "ghost-clear cadence, sleep without reset, rotation"
             << (TRES ? " (explicit TRES)" : "") << "\n";
 }

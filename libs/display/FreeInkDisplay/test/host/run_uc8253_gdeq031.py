@@ -34,7 +34,11 @@ with tempfile.TemporaryDirectory(prefix="uc8253_gdeq031-test-") as directory:
     panel = root / "driver/PanelDriver.h"
     panel.write_text(panel.read_text().replace("../../include/GrayscaleCapabilities.h", "../GrayscaleCapabilities.h"))
     shutil.copy2(STUBS / "EpdBus.h", root / "bus/EpdBus.h")
-    shutil.copy2(STUBS / "Arduino.h", root / "Arduino.h")
+    # The driver waits 300 us after the refresh command before it reads BUSY.
+    (root / "Arduino.h").write_text((STUBS / "Arduino.h").read_text() + """
+inline unsigned long fakeDelayUs = 0;
+inline void delayMicroseconds(unsigned int us) { fakeDelayUs += us; }
+""")
     (root / "BoardConfig.h").write_text(BOARD_CONFIG)
     for tres in (False, True):
         exe = root / ("test-tres" if tres else "test")

@@ -6,21 +6,22 @@
 // A sibling of Uc8253MurphyDriver, not a configuration of it: the same command
 // set, but this glass uploads no LUTs (PSR 0x1F, REG=0 selects OTP), writes no
 // power, booster, PLL, resolution or VCOM registers, and the board may have no
-// reset line. The sequences follow GxEPD2's GxEPD2_310_GDEQ031T10, which the
-// vendor ships:
-//   * Before every refresh: a soft reset (PSR 1E 0D) and PSR 1F 0D. A hardware
-//     reset replaces the soft one only after a deep sleep, and only when the
-//     profile has a reset pin.
-//   * Full and Half: both planes get the new frame and the panel runs its
-//     temperature-compensated OTP waveform (no forced temperature, about 3 s at
-//     25 C). Half is the periodic ghost clear CrossPoint asks for, and a forced
-//     temperature would narrow the range it clears at.
-//   * Fast: old frame to DTM1, new frame to DTM2, CCSET TSFIX and a forced
-//     temperature of 0x79 (GxEPD2's partial update), VCOM/data interval 0xD7.
-//     The soft reset before the next refresh drops the forced temperature.
-//   * deepSleep: power off, then 07 A5 only with a reset pin. The controller
-//     leaves deep sleep only on a reset pulse, so a board without one (V1.0)
-//     only powers off.
+// reset line. The refresh is the sequence measured on a V1.0 (DATA-Deck
+// 8b2b97c, confirmed on the glass), sent the same way every time:
+//   00 1E 0D, wait BUSY   soft reset (or the reset line after a deep sleep)
+//   00 1F 0D              panel setting (OTP LUT)
+//   04, wait BUSY         power on: the soft reset switched the booster off
+//   Fast only:            E0 02, E5 79, 50 D7, 91, 90 <full-screen window>
+//   10 <on the glass>     the old plane, tracked here (white at power-up)
+//   13 <new frame>
+//   12, >= 300 us, wait BUSY
+//   Fast only: 92         partial out, after BUSY
+//   02, wait BUSY         power off
+// Full and Half write no waveform registers: the OTP temperature-compensated
+// waveform (about 3 s). Half is CrossPoint's periodic ghost clear, so it keeps
+// the temperature range. Fast is the partial waveform (about 0.8 s).
+// deepSleep: 07 A5 only with a reset pin. The controller leaves deep sleep only
+// on a reset pulse, so a board without one (V1.0) stays at power off.
 //
 // Geometry comes from the profile: the framebuffer is displayWidth x
 // displayHeight (320x240 landscape) and the controller RAM is its transpose
@@ -41,6 +42,8 @@
 // (stripes in the bottom rows).
 //
 // Selection: linked only when FREEINK_DRIVER_UC8253_GDEQ031 (T-Deck Pro envs).
+
+#include <vector>
 
 #include "PanelDriver.h"
 
@@ -63,13 +66,14 @@ class Uc8253Gdeq031Driver : public PanelDriver {
   void displayGray(EpdBus&, const uint8_t*, bool, const unsigned char*, bool) override {}
 
  private:
-  void initController(EpdBus& bus);
-  void writePlane(EpdBus& bus, uint8_t command, const uint8_t* fb);
+  void writeShown(EpdBus& bus);
+  void writeNew(EpdBus& bus, const uint8_t* fb);
 
   uint16_t _fbW;   // framebuffer width (320) = controller rows
   uint16_t _fbH;   // framebuffer height (240) = controller row length
   uint16_t _fbWb;  // framebuffer width bytes (40)
-  bool _isScreenOn = false;
+  // What is on the glass, in controller RAM layout (one plane, 9600 bytes on V1.0).
+  std::vector<uint8_t> _shown;
   bool _hibernating = false;  // 07 A5 was sent; only a hardware reset wakes the controller
 };
 
