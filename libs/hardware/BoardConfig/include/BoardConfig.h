@@ -1533,6 +1533,17 @@ constexpr BoardProfile LILYGO_T5S3 = {
     // are correct at the defaults. Compare the X4 Pro's 7px sides.
     {9, 8, 3, 8}};
 
+// T-Deck Pro sleep holds. 1 (default): the board's pins are latched through deep
+// sleep (rails off, chip selects HIGH; BoardTDeckPro::prepareForSleep and the SD
+// CS hold below). A per-pad hold outlasts the wake reset on the S3, and this
+// firmware's begin() releases it. 0: nothing is latched. For a build installed
+// as one app under a boot manager (bmorcelli's Launcher), which boots on a
+// deep-sleep wake and never releases holds: latched chip selects and rails
+// would leave its screen, its card and other apps' radio dead.
+#ifndef FREEINK_TDECK_PRO_SLEEP_HOLDS
+#define FREEINK_TDECK_PRO_SLEEP_HOLDS 1
+#endif
+
 // --- LilyGo T-Deck Pro V1.0 (3.1" GDEQ031T10, UC8253) — ESP32-S3 ----------------
 // Hardware V1.0 only (no DRV2605 at 0x5A, no XL9555 at 0x20). V1.1 and Max move
 // the EPD reset, the touch reset and the backlight, so they are separate
@@ -1559,9 +1570,11 @@ constexpr BoardProfile LILYGO_TDECK_PRO_V10 = {
     240,
     {36, 33, 34, 35, PIN_UNASSIGNED, 37, PIN_UNASSIGNED},  // sclk mosi cs dc rst(none on V1.0) busy, no rail
     0,  // displaySpiHz: 0 -> Uc8253Gdeq031Driver default (2 MHz, as the vendor factory)
-    // SD on the shared SPI bus, CS48. No SD rail, so sleep holds CS HIGH. 4 MHz
-    // is the Arduino SD library default the vendor factory mounts with.
-    {36, 47, 33, 48, PIN_UNASSIGNED, false, 4000000, true, true, /*holdCsInSleep=*/true},
+    // SD on the shared SPI bus, CS48. No SD rail, so sleep holds CS HIGH (unless
+    // FREEINK_TDECK_PRO_SLEEP_HOLDS is 0). 4 MHz is the Arduino SD library
+    // default the vendor factory mounts with.
+    {36, 47, 33, 48, PIN_UNASSIGNED, false, 4000000, true, true,
+     /*holdCsInSleep=*/FREEINK_TDECK_PRO_SLEEP_HOLDS != 0},
     {PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 0,
      false},         // power = BOOT (GPIO0), active-low
     PIN_UNASSIGNED,  // batteryAdc: none, the BQ27220 gauge reports

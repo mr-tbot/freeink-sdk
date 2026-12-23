@@ -228,7 +228,8 @@ SPI on the shared bus: SCK36, MISO47, MOSI33, CS48, no card rail, **4 MHz** (the
 Arduino SD library default the vendor mounts with, `factory.ino:394`; SD.h
 `frequency = 4000000`). The owner's card also mounted at 20 MHz in a plain Arduino
 sketch; 4 MHz is kept as the conservative clock. Sleep holds CS HIGH
-(`holdCsInSleep`).
+(`holdCsInSleep`), except with `FREEINK_TDECK_PRO_SLEEP_HOLDS=0` (see "Holds and
+the next firmware" below).
 
 **Order, measured.** On the owner's V1.0 a plain Arduino sketch mounted the card
 (32 GB SDHC, FAT32) at 20 MHz with chip selects 34, 3 and 48 driven HIGH first,
@@ -279,9 +280,10 @@ Before deep sleep, in this order:
 1. the display's `deepSleep()` (power off only on V1.0),
 2. `InputManager::prepareForDeepSleep()` (touch `D1 05`),
 3. `BoardTDeckPro::prepareForSleep()`: empties the keyboard FIFO so its INT line is
-   released, turns the keyboard light off, holds the modem, LoRa, GPS and gyro
-   rails and the keyboard light LOW and EPD CS HIGH (the panel stays powered), and
-   releases the motor, LoRa CS and LoRa RST (undriven),
+   released, turns the keyboard light off, releases the motor, LoRa CS and LoRa
+   RST (undriven, before the radio's rail drops), then holds the modem, LoRa, GPS
+   and gyro rails and the keyboard light LOW and EPD CS HIGH (the panel stays
+   powered),
 4. `PowerManager::powerDownRailsForSleep()` (SD CS held HIGH),
 5. `PowerManager::armWakeOnPins(BoardTDeckPro::WAKE_PIN_MASK, true)`: BOOT (GPIO0)
    and the keyboard INT (GPIO15), both RTC pins, ext1 any-low. For BOOT-only wake
@@ -291,17 +293,28 @@ Before deep sleep, in this order:
 Touch does not wake the board: the controller is in deep sleep. The vendor wakes
 on BOOT only (`ui_deckpro.cpp:2843-2866`).
 
-**Holds and the next firmware.** Under Launcher, a deep-sleep wake boots Launcher
-first, and Launcher may start another app; neither calls `gpio_hold_dis()`. On the
-S3 a digital pad's hold (GPIO22 and up) lasts through deep sleep only and ends at
-the wake reset (ESP-IDF 5.5 `gpio_hold_en()` notes), while an RTC pad's hold
-(GPIO0-21) outlasts the wake. So every pin this board holds is a digital pad (41,
-46, 39, 38, 42, 34, and SD CS 48 from `PowerManager`), and the RTC pads it would
-have held are released instead: the motor (2) has a 100 kΩ pull-down on its
-driver transistor's base (schematic Q4, R40), and LoRa CS (3) and RST (4) sit
-next to a radio whose rail is held off. BOOT (0) is the ext1 wake pin, whose hold
-ESP-IDF's startup releases in any app. Whether a held digital pad really comes
-back unheld after the wake is from the ESP-IDF documentation, not measured.
+**Holds and the next firmware.** A pad hold set with `gpio_hold_en()` outlasts the
+wake reset on the S3, digital pads (GPIO22 and up) included: ESP-IDF 5.5
+`hal/include/hal/gpio_hal.h` says a held digital pad "will resume the hold function
+when the chip wakes up from Deep-sleep", the hold bits live in the RTC register
+`RTC_CNTL_DIG_PAD_HOLD_REG`, and the startup code releases only the ext1 wake pins.
+Launcher's own reTerminal E1001 port calls `gpio_hold_dis()` at boot for exactly
+this reason. A firmware that owns the board is fine with that, because its
+`begin()` releases every hold. Under bmorcelli's Launcher it is not: Launcher boots
+on a deep-sleep wake (unless the user turned that off), its T-Deck Pro port never
+calls `gpio_hold_dis()`, and it may start another app. Latched pins would leave
+Launcher's screen (EPD CS 34 HIGH) and card (SD CS 48 HIGH) dead, keep the LoRa
+rail (46) off under another app, and let that app drive LoRa CS HIGH into the
+unpowered radio.
+
+So a build installed as an app under Launcher sets
+`-DFREEINK_TDECK_PRO_SLEEP_HOLDS=0`: no pin is latched (the board hook releases
+them, and the profile's `holdCsInSleep` is false), and the rails and chip selects
+are left to the board's own pulls in sleep. The sleep current of that mode has not
+been measured. The default (1) keeps the holds for a firmware that owns the board.
+In both modes the motor (2, a 100 kΩ pull-down on its driver transistor's base,
+schematic Q4, R40), LoRa CS (3) and RST (4) are released, never held. BOOT (0)
+is the ext1 wake pin, whose hold ESP-IDF's startup releases in any app.
 
 ## Build
 

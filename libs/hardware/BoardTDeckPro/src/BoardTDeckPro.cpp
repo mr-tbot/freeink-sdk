@@ -125,22 +125,24 @@ bool readReg(uint8_t reg, uint8_t& value) {
   return true;
 }
 
-// Drive `pin` and latch it through deep sleep (PowerManager::deepSleep enables
-// the deep-sleep hold). The next boot releases it in begin().
-void holdPin(int8_t pin, uint8_t level) {
-  if (pin < 0) return;
-  const auto g = static_cast<gpio_num_t>(pin);
-  gpio_hold_dis(g);
-  pinMode(pin, OUTPUT);
-  digitalWrite(pin, level);
-  gpio_hold_en(g);
-}
-
 // Undriven, with no hold left on it.
 void releasePin(int8_t pin) {
   if (pin < 0) return;
   gpio_hold_dis(static_cast<gpio_num_t>(pin));
   pinMode(pin, INPUT);
+}
+
+// Drive `pin` and latch it through deep sleep (PowerManager::deepSleep enables
+// the deep-sleep hold). The hold outlasts the wake reset; begin() releases it.
+// With FREEINK_TDECK_PRO_SLEEP_HOLDS 0 the pin is released instead.
+void holdPin(int8_t pin, uint8_t level) {
+  if (pin < 0) return;
+  if (!FREEINK_TDECK_PRO_SLEEP_HOLDS) return releasePin(pin);
+  const auto g = static_cast<gpio_num_t>(pin);
+  gpio_hold_dis(g);
+  pinMode(pin, OUTPUT);
+  digitalWrite(pin, level);
+  gpio_hold_en(g);
 }
 
 void setLight(bool on) {
@@ -391,19 +393,19 @@ void prepareForSleep() {
   if (!g_probe.matches) return;
   g_lightOffAt = 0;
   const RevisionPins& p = BUILD_PINS;
-  // Held pins must all be digital pads (GPIO22 and up): on the S3 their hold
-  // lasts through deep sleep only and ends at the wake reset (ESP-IDF
-  // gpio_hold_en notes), so nothing stays latched for the next firmware when
-  // Launcher boots another app after the wake. An RTC pad (GPIO0-21) would keep
-  // its hold through the wake into that app.
+  // LoRa CS and RST go undriven before the radio's rail drops, so neither is
+  // HIGH into an unpowered radio. The motor driver's base has a 100 k pull-down
+  // (schematic Q4/R40).
+  for (const int8_t pin : {p.motor, pins::LORA_CS, pins::LORA_RST}) releasePin(pin);
+  // Rails off and the panel deselected. A per-pad hold outlasts the wake reset
+  // on the S3 (digital pads included: gpio_hal.h, "resume the hold function
+  // when the chip wakes up"), and begin() releases it. Under a boot manager
+  // that boots first on a wake (FREEINK_TDECK_PRO_SLEEP_HOLDS 0), holdPin()
+  // releases the pin instead.
   for (const int8_t pin : {p.modemEnable, p.loraEnable, p.gpsEnable, p.gyroEnable, pins::KEYBOARD_LED}) {
     holdPin(pin, LOW);
   }
   holdPin(pins::EPD_CS, HIGH);
-  // The RTC pads are released instead: the motor driver's base has a 100 k
-  // pull-down (schematic Q4/R40), and LoRa CS and RST go undriven next to the
-  // radio's rail held off.
-  for (const int8_t pin : {p.motor, pins::LORA_CS, pins::LORA_RST}) releasePin(pin);
 }
 
 }  // namespace BoardTDeckPro

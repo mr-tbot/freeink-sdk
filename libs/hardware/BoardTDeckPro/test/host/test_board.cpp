@@ -301,13 +301,23 @@ void testSleep() {
   assert(gpioLevel[15] == LOW);
   prepareForSleep();
   assert(Wire.fifo.empty() && gpioLevel[15] == HIGH);  // INT released, so it can wake the board
-  for (int pin : {41, 46, 39, 38, 42}) assert(gpioHeld[pin] && gpioLevel[pin] == LOW);
-  assert(gpioHeld[34] && gpioLevel[34] == HIGH);
+  // A hold outlasts the wake reset, so only this firmware may set one: begin()
+  // releases it. A build under Launcher (SLEEP_HOLDS 0) holds nothing, since
+  // Launcher boots on the wake and never releases a hold.
+  if (FREEINK_TDECK_PRO_SLEEP_HOLDS) {
+    for (int pin : {41, 46, 39, 38, 42}) assert(gpioHeld[pin] && gpioLevel[pin] == LOW);
+    assert(gpioHeld[34] && gpioLevel[34] == HIGH);
+    assert(BoardConfig::ACTIVE.sd.holdCsInSleep);  // PowerManager holds SD CS 48 HIGH
+  } else {
+    for (int pin = 0; pin < 49; pin++) assert(!gpioHeld[pin]);
+    for (int pin : {41, 46, 39, 38, 42, 34}) assert(gpioMode[pin] == INPUT);
+    assert(!BoardConfig::ACTIVE.sd.holdCsInSleep);
+  }
   assert(!gpioHeld[45] && !gpioHeld[40]);
-  // No RTC pad (GPIO0-21) is left held: those holds outlast the wake into
-  // whatever firmware Launcher boots. Motor, LoRa CS and RST are undriven.
-  for (int pin = 0; pin <= 21; pin++) assert(!gpioHeld[pin]);
-  for (int pin : {2, 3, 4}) assert(gpioMode[pin] == INPUT);
+  // Motor, LoRa CS and RST are undriven, and CS and RST went undriven before the
+  // radio's rail dropped (never HIGH into an unpowered radio).
+  for (int pin : {2, 3, 4}) assert(gpioMode[pin] == INPUT && !gpioHeld[pin]);
+  assert(inputAt[3] != 0 && inputAt[4] != 0 && inputAt[3] < lastDriveAt[46] && inputAt[4] < lastDriveAt[46]);
   assert(!keyboardLight());
   static_assert(WAKE_PIN_MASK == ((1ULL << 0) | (1ULL << 15)));
 }
@@ -332,6 +342,6 @@ int main(int argc, char** argv) {
     testTextEntry();
     testSleep();
   }
-  std::printf("T-Deck Pro board (%s): revision check, pins, keyboard decode and map, navigation, text, sleep passed\n",
-              scenario.c_str());
+  std::printf("T-Deck Pro board (%s, sleep holds %d): revision check, pins, keyboard decode and map, navigation, text, sleep passed\n",
+              scenario.c_str(), FREEINK_TDECK_PRO_SLEEP_HOLDS);
 }
