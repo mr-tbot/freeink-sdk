@@ -130,6 +130,10 @@ struct KeyboardProps {
   // letters, numbers, or symbols use the narrowest unit that fits any such
   // row, while control-only rows continue to fill their available width.
   bool uniformKeyWidth = true;
+  // Draw a key's corner hint only where the hint, altLabelGap and the label fit
+  // one above the other; a shorter key shows its label alone (the long-press
+  // alternate still works). Off: every `alt` key draws its hint.
+  bool altHintsOnlyWhereTheyFit = false;
 };
 
 // Preferred total height for touch entry. Match the height of a character key
@@ -638,7 +642,13 @@ void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& pro
     if (props.selectedIndex == selectedIndex) state |= props.inactiveSelection ? StateFocused : StateSelected;
     if (!key.enabled || key.kind == KeyKind::Disabled) state |= StateDisabled;
     const ActionId action = actionFor(key.kind);
-    const bool hasAltHint = key.kind == KeyKind::Normal && key.alt;
+    bool hasAltHint = key.kind == KeyKind::Normal && key.alt;
+    if (hasAltHint && props.altHintsOnlyWhereTheyFit) {
+      const int32_t stacked = frame.target().lineHeight(props.altText.font) +
+                              (props.altLabelGap > 0 ? props.altLabelGap : 0) + frame.target().lineHeight(keyText.font) +
+                              4;  // the 2 px margins at the key's top and bottom
+      hasAltHint = keyRect.height >= stacked;
+    }
     ButtonProps bp;
     const char* label =
         (key.kind == KeyKind::Space || key.kind == KeyKind::Delete || key.kind == KeyKind::Lang) ? nullptr : key.label;

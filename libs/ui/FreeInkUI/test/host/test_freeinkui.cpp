@@ -5010,6 +5010,45 @@ void testCompactKeyboardAltLabelStaysInsideKey() {
   CHECK(primaryLabel.y >= altHint.bottom());
 }
 
+// altHintsOnlyWhereTheyFit: a key too short for hint, gap and label stacked
+// shows its label alone (centered); a tall enough key keeps its hint.
+void testKeyboardAltHintsOnlyWhereTheyFit() {
+  FakeDrawTarget draw;
+  draw.lineH = 12;
+  draw.fontLineH[FONT_SLOT_SMALL] = 10;
+  DeviceContext device = makeDevice(480, 800);
+  InputSnapshot input;
+  InteractionBuffer<8> interactions;
+  Frame<8> frame(draw, device, input, interactions);
+  const KeyboardKey key{"2", "2", KeyKind::Normal, StateNormal, '2', 1, true, "@"};
+  const KeyboardRow row{&key, 1, 0};
+  const KeyboardLayout layout{&row, 1};
+  KeyboardProps props;
+  props.layout = &layout;
+  props.keyAction = 1;
+  props.padding = Insets{};
+  props.altText.font = FONT_SLOT_SMALL;
+  auto texts = [&](int16_t height, Rect* first) {
+    draw.opCount = 0;
+    keyboard(frame, Rect{0, 0, 40, height}, props);
+    int n = 0;
+    for (size_t i = 0; i < draw.opCount; ++i) {
+      if (draw.ops[i].kind != FakeDrawTarget::Op::Text) continue;
+      if (n++ == 0 && first) *first = draw.ops[i].rect;
+    }
+    return n;
+  };
+  // Stacked: hint 10 + gap 4 + label 12 + margins 4 = 30.
+  CHECK_EQ(texts(20, nullptr), 2);  // off: the hint is drawn over the digit
+  props.altHintsOnlyWhereTheyFit = true;
+  Rect label{};
+  CHECK_EQ(texts(20, &label), 1);
+  CHECK_EQ(label.y + label.height / 2, 10);  // centered, as a key without alt
+  CHECK_EQ(texts(29, nullptr), 1);
+  CHECK_EQ(texts(30, nullptr), 2);
+  CHECK_EQ(texts(48, nullptr), 2);
+}
+
 void testQwertyKeyboardSpacingOverrides() {
   FakeDrawTarget draw;
   DeviceContext device = makeDevice(480, 800);
@@ -6562,6 +6601,7 @@ int main() {
   testKeyboardTypography();
   testKeyboardFullSizeHighlight();
   testCompactKeyboardAltLabelStaysInsideKey();
+  testKeyboardAltHintsOnlyWhereTheyFit();
   testQwertyKeyboardSpacingOverrides();
   testScreenContentMarginCoordinateSpaces();
   testEReaderChromeMenusAndPanels();
