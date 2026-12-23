@@ -24,9 +24,20 @@
 // driver remembers them and marks them as changed in the old plane, which gives
 // them the full drive. That costs no extra refresh.
 //
+// With -DFREEINK_MURPHY_OEM_PARTIAL=1 the driver refreshes the way the firmware the device shipped
+// with does. FAST is that firmware's alternate package: its own init (0x82=0x07, 0x50=0xD7), the
+// short single-kick bank (the DEFAULT bank of this file is that bank), old frame -> DTM1, new ->
+// DTM2, and the 0x17/0xA5 auto trigger. A full refresh is its three-phase set (kick to the
+// opposite rail, settle, drive) under the usual init. The short kicks leave residue, so every
+// fifth refresh is a full one whatever the host asks for. There is no gray path in this mode.
+//
 // Selection: linked only when -DFREEINK_DRIVER_UC8253_MURPHY (Murphy board env).
 
 #include "PanelDriver.h"
+
+#ifndef FREEINK_MURPHY_OEM_PARTIAL
+#define FREEINK_MURPHY_OEM_PARTIAL 0
+#endif
 
 namespace freeink {
 
@@ -89,6 +100,10 @@ class Uc8253MurphyDriver : public PanelDriver {
   void writePlane(EpdBus& bus, uint8_t command, const uint8_t* fb);  // rotates 416x240 fb -> 240x416 RAM
   void writeOldPlane(EpdBus& bus, const uint8_t* old, const uint8_t* fb);  // `old`, gray pixels marked changed
   void triggerRefresh(EpdBus& bus, bool turnOff);
+#if FREEINK_MURPHY_OEM_PARTIAL
+  void initControllerAlt(EpdBus& bus);
+  void triggerRefreshAlt(EpdBus& bus);
+#endif
   uint8_t* grayPlane(uint8_t*& plane);
 
   const Uc8253MurphyConfig& _cfg;

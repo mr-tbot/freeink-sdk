@@ -38,6 +38,16 @@ constexpr uint16_t CTRL_W = 240;
 constexpr uint16_t CTRL_H = 416;
 constexpr uint16_t CTRL_WB = CTRL_W / 8;  // 30
 
+#if FREEINK_MURPHY_OEM_PARTIAL
+#if FREEINK_MURPHY_GRAY
+#error "FREEINK_MURPHY_OEM_PARTIAL has no gray path: build with one of the two"
+#endif
+// The trigger of the shipped firmware's alternate mode, in place of 0x12: 0x17 is the AUTO
+// register on this controller family, and 0xA5 runs power on -> refresh -> power off inside it.
+constexpr uint8_t CMD_AUTO_SEQUENCE = 0x17;
+constexpr uint8_t AUTO_PON_DRF_POF = 0xA5;
+#endif
+
 // What a pixel's bit in the old plane should say. A gray pixel is told it held the opposite of its
 // new value, so it counts as changed and takes the full drive to the new rail. Told the truth, a
 // pixel that stays white or black would rest and keep its gray.
@@ -72,7 +82,11 @@ const Uc8253MurphyConfig& uc8253MurphyDefaultConfig() {
       {MURPHY_LUT_20_DEFAULT, MURPHY_LUT_21_DEFAULT, MURPHY_LUT_22_DEFAULT, MURPHY_LUT_23_DEFAULT, MURPHY_LUT_24_DEFAULT},
       {MURPHY_LUT_20_FAST, MURPHY_LUT_21_FAST, MURPHY_LUT_22_FAST, MURPHY_LUT_23_FAST, MURPHY_LUT_24_FAST},
       {MURPHY_LUT_LEN_VCOM, MURPHY_LUT_LEN_WW, MURPHY_LUT_LEN_BW, MURPHY_LUT_LEN_WB, MURPHY_LUT_LEN_BB},  // 56/42/56/42/42
+#if FREEINK_MURPHY_OEM_PARTIAL
+      4,  // four short-kick refreshes, then the fifth is a full one (six left residue while reading)
+#else
       0,  // the host owns the cadence: promoting here overrode its refresh setting, and hid it
+#endif
 #if FREEINK_MURPHY_GRAY
       {MURPHY_LUT_20_GRAY, MURPHY_LUT_21_GRAY, MURPHY_LUT_22_GRAY, MURPHY_LUT_23_GRAY, MURPHY_LUT_24_GRAY},
 #endif
@@ -158,6 +172,35 @@ void Uc8253MurphyDriver::initController(EpdBus& bus) {
 
 }
 
+#if FREEINK_MURPHY_OEM_PARTIAL
+// The shipped firmware's init for its alternate mode, in its command order. No power on here:
+// the 0x17/0xA5 trigger powers the panel itself.
+void Uc8253MurphyDriver::initControllerAlt(EpdBus& bus) {
+  static constexpr uint8_t PSR_ALT[2] = {0xFF, 0x01};
+  static constexpr uint8_t PWR_ALT[5] = {0x03, 0x10, 0x3F, 0x3F, 0x03};
+  static constexpr uint8_t BTST_ALT[3] = {0x17, 0x37, 0x3D};
+  static constexpr uint8_t RES_ALT[3] = {0xF0, 0x01, 0xA0};  // 240 x 416
+  bus.cmdData(CMD_PANEL_SETTING, PSR_ALT, sizeof(PSR_ALT));
+  bus.cmdData(CMD_POWER_SETTING, PWR_ALT, sizeof(PWR_ALT));
+  bus.cmdData(CMD_BOOSTER_SOFT_START, BTST_ALT, sizeof(BTST_ALT));
+  bus.cmd(CMD_PLL_CONTROL);
+  bus.data(0x09);
+  bus.cmd(CMD_VCOM_DC);
+  bus.data(0x07);
+  bus.cmdData(CMD_RESOLUTION, RES_ALT, sizeof(RES_ALT));
+  bus.cmd(CMD_VCOM_DATA_INTERVAL);
+  bus.data(0xD7);
+}
+
+// The panel is always off after this returns: the controller powers it down itself.
+void Uc8253MurphyDriver::triggerRefreshAlt(EpdBus& bus) {
+  bus.cmd(CMD_AUTO_SEQUENCE);
+  bus.data(AUTO_PON_DRF_POF);
+  bus.waitBusy(" M3_AUTO");
+  _isScreenOn = false;
+}
+#endif  // FREEINK_MURPHY_OEM_PARTIAL
+
 void Uc8253MurphyDriver::begin(EpdBus& bus) {
   bus.reset(200);  // Murphy panel wants a long post-reset settle
   _isScreenOn = false;
@@ -174,7 +217,9 @@ void Uc8253MurphyDriver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* 
   // without settling). A fresh reset+init each time clears that residue.
   bus.reset(200);
   _isScreenOn = false;
+#if !FREEINK_MURPHY_OEM_PARTIAL
   initController(bus);
+#endif
 
   // FAST (DU) ghosts over time. A board with a ghostClearInterval promotes to a full (GC) refresh
   // every that many refreshes. The default has none: the host decides when a page needs a clean one.
@@ -189,6 +234,31 @@ void Uc8253MurphyDriver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* 
   } else {
     _fastRefreshCount = 0;
   }
+
+#if FREEINK_MURPHY_OEM_PARTIAL
+  if (useFast) {
+    // The whole alternate package or none of it: the short-kick bank under the usual init and
+    // the 0x12 trigger flashes without latching and ghosts badly.
+    initControllerAlt(bus);
+    loadLut(bus, _cfg.def);  // the DEFAULT bank is the shipped firmware's alternate bank
+    writePlane(bus, CMD_DTM1, prev != nullptr ? prev : fb);
+    writePlane(bus, CMD_DTM2, fb);
+    triggerRefreshAlt(bus);
+  } else {
+    // The same frame in both planes: through this bank a real old/new pair leaves pixels
+    // half-flipped.
+    initController(bus);
+    bus.cmdData(CMD_LUT_VCOM, MURPHY_LUT_20_OEM_GC, MURPHY_LUT_LEN_OEM_GC);
+    bus.cmdData(CMD_LUT_WW, MURPHY_LUT_21_OEM_GC, MURPHY_LUT_LEN_OEM_GC);
+    bus.cmdData(CMD_LUT_BW, MURPHY_LUT_22_OEM_GC, MURPHY_LUT_LEN_OEM_GC);
+    bus.cmdData(CMD_LUT_WB, MURPHY_LUT_23_OEM_GC, MURPHY_LUT_LEN_OEM_GC);
+    bus.cmdData(CMD_LUT_BB, MURPHY_LUT_24_OEM_GC, MURPHY_LUT_LEN_OEM_GC);
+    writePlane(bus, CMD_DTM1, fb);
+    writePlane(bus, CMD_DTM2, fb);
+    triggerRefresh(bus, turnOff);
+  }
+  return;
+#endif
 
   loadLut(bus, useFast ? _cfg.fast : _cfg.def);
 
