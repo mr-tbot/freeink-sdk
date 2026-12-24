@@ -21,7 +21,9 @@ constexpr uint8_t kTpsEnableOutputs = 0x3F;
 // the diff and re-drives the whole screen — the LovyanGFX default lut_fast
 // then flashes every white pixel black for two frames (the full-screen black
 // "swipe"). Using one LUT under one mode keeps unchanged pixels skipped.
-// Columns 0/15 carry the default lut_fast drive (changed B/W text pixels);
+// Columns 0/15 carry the lut_fast drive (changed B/W text pixels), with eight
+// landing frames where the default has six: six leave a changed pixel short of
+// its rail on this glass, which shows as the shape of what stood there before.
 // columns 1-6 / 9-14 carry the AA nudge for the gray levels AA produces.
 constexpr uint32_t kFastLut[] = {
     LUT_MAKE(2, 1, 1, 1, 1, 1, 1, 3, 3, 2, 2, 2, 2, 2, 2, 1),
@@ -32,9 +34,70 @@ constexpr uint32_t kFastLut[] = {
     LUT_MAKE(1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2),
     LUT_MAKE(1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2),
     LUT_MAKE(1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2),
+    LUT_MAKE(1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2),
+    LUT_MAKE(1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2),
     ~0u,
     0u,
 };
+
+// The clean refresh (Half and Full), cut for this panel.
+//
+// LovyanGFX's stock lut_text is tuned for another panel and leaves the previous
+// screen standing as a faint shape here: it lands each rail with six frames,
+// which does not saturate this glass, and then idles for nineteen frames (0.67 s
+// at this board's 35 ms frame) that drive nothing.
+//
+// This table drives every pixel away from its target for kCleanAwayFrames, so
+// that old ink and old paper share one history, and then to its target for
+// kCleanLandFrames. Together with the two eraser frames Panel_EPD prepends, the
+// away phase is a full rail visit from either source. No idle frames.
+//
+// ponytail: one fixed length, for room temperature. A cold panel needs a longer
+// landing (the vendor waveform asks 24 frames at 15 C against 14 at 35 C in its
+// own frame time). Raise kCleanLandFrames if shapes come back in a cold room, or
+// select by the TPS65185 thermistor as jpirnay's ED047TC2 waveform branch does.
+constexpr int kCleanAwayFrames = 8;
+constexpr int kCleanLandFrames = 16;
+
+// Stock lut_text rows, kept for the gray columns 1..14 that the anti-aliasing
+// overlay addresses. Columns 0 and 15 are replaced below.
+constexpr uint32_t kStockTextRows[] = {
+    LUT_MAKE(2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1),
+    LUT_MAKE(2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1),
+    LUT_MAKE(2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1),
+    LUT_MAKE(2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 1),
+    LUT_MAKE(2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 1),
+    LUT_MAKE(1, 2, 2, 1, 1, 1, 1, 1, 3, 3, 1, 1, 3, 3, 1, 2),
+    LUT_MAKE(1, 3, 3, 1, 1, 1, 1, 3, 3, 1, 1, 1, 1, 3, 1, 2),
+    LUT_MAKE(1, 3, 3, 1, 2, 2, 1, 1, 1, 1, 2, 1, 1, 1, 1, 2),
+    LUT_MAKE(3, 1, 3, 2, 2, 2, 1, 1, 1, 2, 2, 1, 1, 1, 2, 3),
+    LUT_MAKE(1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2),
+    LUT_MAKE(1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2),
+    LUT_MAKE(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 3, 3, 3, 2),
+};
+
+constexpr size_t kCleanLutStep = kCleanAwayFrames + kCleanLandFrames + 1;
+
+// Codes: 1 = to black, 2 = to white, 3 = no operation, 0 = end of table.
+const uint32_t* cleanLut() {
+  static uint32_t lut[kCleanLutStep];
+  constexpr size_t stockRows = sizeof(kStockTextRows) / sizeof(kStockTextRows[0]);
+  for (size_t row = 0; row + 1 < kCleanLutStep; ++row) {
+    const uint32_t grays = (row < stockRows ? kStockTextRows[row] : ~0u) & 0x3FFFFFFCu;
+    const bool away = row < static_cast<size_t>(kCleanAwayFrames);
+    const uint32_t black = away ? 2u : 1u;  // column 0
+    const uint32_t white = away ? 1u : 2u;  // column 15
+    lut[row] = grays | black | (white << 30);
+  }
+  lut[kCleanLutStep - 1] = 0u;
+  return lut;
+}
+
+// A bank that drives nothing. The driver pushes white through it ahead of a
+// clean refresh that follows another clean refresh, so that Panel_EPD drives the
+// whole screen again and not only the ink (LgfxEpdConfig.h,
+// cleanBankNeedsFreshBackground). No refresh of this firmware uses epd_fastest.
+constexpr uint32_t kNoDriveLut[] = {0u};
 
 #undef LUT_MAKE
 
@@ -202,12 +265,13 @@ const LgfxEpdConfig& lilygoT5S3LgfxConfig() {
       {&prepareEpdPower, &epdPowerOn, &epdPowerOff},
       nullptr,
       0,
-      nullptr,
-      0,
+      cleanLut(),
+      kCleanLutStep,
       kFastLut,
       sizeof(kFastLut) / sizeof(kFastLut[0]),
-      kFastLut,
-      sizeof(kFastLut) / sizeof(kFastLut[0]),
+      kNoDriveLut,
+      1,
+      true,  // cleanBankNeedsFreshBackground
   };
   return cfg;
 }
